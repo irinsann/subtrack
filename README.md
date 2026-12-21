@@ -245,11 +245,12 @@ npm run dev          # 只启动 wrangler dev（不重新构建）
 
 ## GitHub 连接（可选）
 
-已在本机连接 GitHub 账号 **irinsann**（`irin`），用于查询仓库、Issue、PR 或后续创建仓库。
+已在本机连接 GitHub 账号 **irinsann**（`irin`），并已创建、推送公开仓库 **https://github.com/irinsann/subtrack**（分支 `main`）。
 
 - GitHub CLI v2.108.0 安装于项目内 `.tools/gh/`（下载时按官方 SHA-256 校验，已 gitignore，无需系统安装）。
 - 授权保存在项目内 `.gh-auth/hosts.yml`（已 gitignore；目录 `700`、文件 `600`），使用 GitHub 的可自动续期 OAuth 凭据；token 不会进入项目源码。
-- 该凭据具备 `repo`、`read:org`、`gist` 权限；等同于你的 GitHub 登录态，不要提交、截图或分享 `.gh-auth/`。
+- 该凭据具备 `repo`、`read:org`、`gist`、`workflow` 权限；等同于你的 GitHub 登录态，不要提交、截图或分享 `.gh-auth/`。
+- 本机仓库在 `.git/config` 中配置了仅对该仓库生效的 credential helper（`.gh-auth/git-credential-helper.sh`，已 gitignore），所以 `git fetch` / `git push` 会自动复用 gh 的登录态；不会修改全局 git 配置。重新克隆仓库后如需复用，可用 `npm run gh -- auth setup-git` 或统一走 `npm run gh -- repo clone`。
 
 ```bash
 npm run gh -- auth status          # 查看账号与授权状态（token 已脱敏）
@@ -264,7 +265,7 @@ npm run gh -- issue list -R owner/repo
 npm run gh:login
 ```
 
-> 当前只做了账号连接验证，还没有创建仓库、初始化 git 或推送代码。`scripts/gh.mjs` 设置的是 `GH_CONFIG_DIR`，不会修改全局 `~/.config/gh`；普通 `git push` 如需复用登录态，可后续配置 git credential helper 或统一用 `npm run gh -- repo clone/create`。
+> `scripts/gh.mjs` 只给子进程设置 `GH_CONFIG_DIR`，不会修改全局 `~/.config/gh`。
 
 ---
 
