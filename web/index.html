@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#f1f3ee" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#0d1624" media="(prefers-color-scheme: dark)" />
+    <title>会员订阅台账</title>
+    <link rel="preload" href="fonts/fraunces-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="fonts/manrope-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin />
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='15' fill='%23172033'/%3E%3Cpath d='M19 23h26M19 32h26M19 41h15' stroke='%23FFD65A' stroke-width='4.5' stroke-linecap='square'/%3E%3Ccircle cx='45' cy='41' r='4' fill='%23FFD65A'/%3E%3C/svg%3E"
+    />
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <!-- 图标精灵 -->
+    <svg width="0" height="0" style="position: absolute" aria-hidden="true">
+      <defs>
+        <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" /></symbol>
+        <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></symbol>
+        <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v11m0 0 4-4m-4 4-4-4M5 19h14" /></symbol>
+        <symbol id="i-logout" viewBox="0 0 24 24"><path d="M15 5H6a1 1 0 0 0-1 1v12a1 1 0 0 0 1 1h9M14 12h7m0 0-3-3m3 3-3 3" /></symbol>
+        <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18" /></symbol>
+        <symbol id="i-edit" viewBox="0 0 24 24"><path d="M4 20h4l10-10a2.8 2.8 0 0 0-4-4L4 16v4Z" /></symbol>
+        <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V5h6v2m-8 0 1 13h8l1-13" /></symbol>
+        <symbol id="i-renew" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.6-5.9M20 4v5h-5" /></symbol>
+        <symbol id="i-calendar" viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="15" rx="2.5" /><path d="M4 10h16M9 3v4M15 3v4" /></symbol>
+        <symbol id="i-wallet" viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="13" rx="3" /><path d="M3 10h18M16 14.5h2" /></symbol>
+        <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7" /></symbol>
+        <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" /><path d="M12 8v4.5l3 1.8" /></symbol>
+        <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 4.5 21 19H3l9-14.5Z" /><path d="M12 10v4M12 16.6v.2" /></symbol>
+        <symbol id="i-layers" viewBox="0 0 24 24"><path d="m12 3 8 4.5-8 4.5-8-4.5L12 3Z" /><path d="m4 12 8 4.5 8-4.5" /></symbol>
+        <symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 3.5 13.9 9l5.6 2-5.6 2-1.9 5.5L10.1 13 4.5 11l5.6-2L12 3.5Z" /></symbol>
+        <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="10" rx="2.5" /><path d="M8.5 10V7.5a3.5 3.5 0 0 1 7 0V10" /></symbol>
+        <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8.5" r="3.4" /><path d="M5.5 19.5c.8-3.1 3.2-4.8 6.5-4.8s5.7 1.7 6.5 4.8" /></symbol>
+      </defs>
+    </svg>
+
+    <!-- 登录 -->
+    <section id="view-login" class="login-view hidden">
+      <div class="login-aurora" aria-hidden="true"><span></span><span></span><span></span></div>
+      <form id="login-form" class="login-card">
+        <div class="login-head">
+          <span class="logo" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><path d="M6 8h12M6 12h12M6 16h7" /></svg>
+          </span>
+          <div>
+            <h1>会员订阅台账</h1>
+            <p class="login-desc">记录每个会员的价格与到期时间</p>
+          </div>
+        </div>
+        <label class="field">
+          <span class="field-label">访问口令</span>
+          <div class="input-shell">
+            <svg class="input-icon" aria-hidden="true"><use href="#i-lock" /></svg>
+            <input
+              type="password"
+              name="password"
+              autocomplete="current-password"
+              required
+              placeholder="请输入访问口令"
+            />
+          </div>
+        </label>
+        <p id="login-error" class="form-error hidden"></p>
+        <button class="btn btn-primary btn-block" type="submit">进入台账</button>
+        <p class="login-foot">口令由部署者通过环境变量 <code>ACCESS_PASSWORD</code> 设置</p>
+      </form>
+    </section>
+
+    <!-- 主界面 -->
+    <div id="view-main" class="app hidden">
+      <header class="topbar">
+        <div class="topbar-in">
+          <div class="logo-lockup">
+            <span class="logo" aria-hidden="true">
+              <svg viewBox="0 0 24 24"><path d="M6 8h12M6 12h12M6 16h7" /></svg>
+            </span>
+            <div class="logo-text">
+              <strong>会员订阅台账</strong>
+              <span id="today-label" class="logo-sub"></span>
+            </div>
+          </div>
+          <div class="topbar-actions">
+            <a class="btn btn-quiet" id="export-btn" href="/api/export?format=csv">
+              <svg class="btn-icon" aria-hidden="true"><use href="#i-download" /></svg>
+              <span class="btn-text">导出 CSV</span>
+            </a>
+            <button class="btn btn-quiet" id="logout-btn" type="button" title="退出登录">
+              <svg class="btn-icon" aria-hidden="true"><use href="#i-logout" /></svg>
+              <span class="btn-text">退出</span>
+            </button>
+            <button class="btn btn-primary" id="add-member-btn" type="button">
+              <svg class="btn-icon" aria-hidden="true"><use href="#i-plus" /></svg>
+              <span>新增会员</span>
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <main class="page">
+        <section class="overview" id="overview"></section>
+
+        <section class="toolbar">
+          <div class="searchbox">
+            <svg class="search-icon" aria-hidden="true"><use href="#i-search" /></svg>
+            <input
+              id="search-input"
+              type="search"
+              placeholder="搜索会员、平台、负责人或备注"
+              aria-keyshortcuts="/"
+              autocomplete="off"
+            />
+            <kbd class="search-kbd" aria-hidden="true">/</kbd>
+          </div>
+          <div class="segmented" id="status-chips" role="tablist"></div>
+          <label class="selectbox">
+            <svg class="select-icon" aria-hidden="true"><use href="#i-layers" /></svg>
+            <select id="sort-select" aria-label="排序方式">
+              <option value="expiry">按到期时间</option>
+              <option value="name">按名称</option>
+              <option value="days">按剩余天数</option>
+              <option value="cost">按月均成本</option>
+              <option value="daily">按日均成本</option>
+            </select>
+          </label>
+        </section>
+
+        <div class="list-head">
+          <h2 id="list-title">全部会员</h2>
+          <span id="list-meta" class="list-meta"></span>
+        </div>
+
+        <section id="member-list" class="member-list"></section>
+      </main>
+    </div>
+
+    <!-- 会员详情抽屉 -->
+    <aside id="drawer" class="drawer hidden" aria-hidden="true">
+      <div class="drawer-mask" data-close="drawer"></div>
+      <div class="drawer-panel" role="dialog" aria-modal="true" aria-labelledby="drawer-title" tabindex="-1">
+        <header class="drawer-head">
+          <div class="drawer-identity">
+            <div id="drawer-avatar" class="avatar avatar-lg"></div>
+            <div>
+              <h2 id="drawer-title">会员详情</h2>
+              <p id="drawer-sub" class="drawer-sub"></p>
+            </div>
+          </div>
+          <button class="icon-btn" data-close="drawer" aria-label="关闭">
+            <svg aria-hidden="true"><use href="#i-close" /></svg>
+          </button>
+        </header>
+        <div class="drawer-body" id="drawer-body"></div>
+      </div>
+    </aside>
+
+    <div id="modal-root"></div>
+    <div id="toast-root" class="toast-root" aria-live="polite"></div>
+
+    <script type="module" src="app.js"></script>
+  </body>
+</html>

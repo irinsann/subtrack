@@ -1,0 +1,11 @@
+node_modules/
+.wrangler/
+public/
+.dev.vars
+.tmp-home/
+.chrome-tmp/
+*.log
+.DS_Store
+.wrangler-auth/
+.tools/
+.gh-auth/

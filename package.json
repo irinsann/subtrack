@@ -1,0 +1,40 @@
+{
+  "name": "subtrack",
+  "version": "1.0.0",
+  "private": true,
+  "description": "会员订阅价格 / 到期时间记录服务（Cloudflare Workers + D1 + Pages）",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/irinsann/subtrack.git"
+  },
+  "homepage": "https://subtrack.irin.im",
+  "bugs": {
+    "url": "https://github.com/irinsann/subtrack/issues"
+  },
+  "type": "module",
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "scripts": {
+    "build": "node build.mjs",
+    "dev": "wrangler dev --local --port 8787",
+    "preview": "node build.mjs && wrangler dev --local --port 8787",
+    "deploy": "node build.mjs && node scripts/cf.mjs deploy",
+    "cf": "node scripts/cf.mjs",
+    "cf:login": "node scripts/cf.mjs login",
+    "cf:whoami": "node scripts/cf.mjs whoami",
+    "db:create": "node scripts/cf.mjs d1 create subtrack",
+    "db:migrate:local": "wrangler d1 migrations apply subtrack --local",
+    "db:migrate:remote": "node scripts/cf.mjs d1 migrations apply subtrack --remote",
+    "db:migrate:remote:preview": "node scripts/cf.mjs d1 migrations apply subtrack --remote --preview",
+    "db:console:remote": "node scripts/cf.mjs d1 execute subtrack --remote --command",
+    "test": "node --test test/*.test.js",
+    "deploy:pages": "node scripts/deploy-pages.mjs",
+    "gh": "node scripts/gh.mjs",
+    "gh:login": "node scripts/gh.mjs auth login --hostname github.com --git-protocol https --web --insecure-storage"
+  },
+  "devDependencies": {
+    "wrangler": "^4.0.0"
+  }
+}

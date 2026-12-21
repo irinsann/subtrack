@@ -1,0 +1,40 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "subtrack",
+  "main": "src/index.js",
+  "compatibility_date": "2025-01-15",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": true,
+  "preview_urls": false,
+
+  // 自定义域名：由 Cloudflare 自动创建 DNS 记录并签发证书（irin.im 在本账号下）。
+  "routes": [
+    { "pattern": "subtrack.irin.im", "custom_domain": true }
+  ],
+
+  // 前端由 build.mjs 打包后输出到 ./public，Worker 同时负责静态托管与 API。
+  // 只部署 Worker 时可以直接 wrangler deploy；用 Pages 时把 public 作为构建输出目录。
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    // 所有请求先经过 Worker：这样 HTTP→HTTPS 跳转对静态页面同样生效；
+    // 非 /api 请求由 Worker 直接交给 env.ASSETS.fetch 处理。
+    "run_worker_first": true
+  },
+
+  // D1 数据库绑定（subtrack，已创建并完成远程迁移）。
+  // 如需部署到其它账号，请把 database_id 换成该账号下新建的 D1 ID。
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "subtrack",
+      "database_id": "6f5e7c0d-a15d-4874-802a-03b544e60046",
+      "migrations_dir": "migrations"
+    }
+  ],
+
+  "observability": {
+    "enabled": true
+  }
+}

@@ -1,0 +1,6 @@
+# 复制成 .dev.vars 后修改；本地 wrangler dev 会读取这个文件
+ACCESS_PASSWORD=change-me-before-deploy
+SESSION_SECRET=please-use-a-long-random-string-at-least-32-chars
+
+# 本地 wrangler dev 使用自定义域路由时跳过 HTTPS 强制跳转
+LOCAL_DEV=1

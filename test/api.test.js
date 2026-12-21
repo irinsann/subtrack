@@ -1,0 +1,281 @@
+// 集成测试：直接把 src/index.js 的 fetch 当作 HTTP 入口，
+// 用 node:sqlite 模拟 D1，覆盖登录、会员 CRUD、记录、续费、导出和统计。
+
+import { test, before } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFile, readdir } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import worker from '../src/index.js';
+import { createTestDb, req, cookieValue } from './helpers.js';
+
+const root = dirname(dirname(fileURLToPath(import.meta.url)));
+const ENV = {
+  SESSION_SECRET: 'test-secret-value-0123456789abcdef',
+  ACCESS_PASSWORD: 'let-me-in',
+  TZ_OFFSET_MINUTES: '480',
+  // 测试不访问外网：用假数据源模拟实时汇率接口
+  FX_FETCH_IMPL: async (url) => {
+    const body = String(url).includes('frankfurter')
+      ? { base: 'USD', rates: { CNY: 7.1 } }
+      : { result: 'success', rates: { CNY: 7.2 } };
+    return new Response(JSON.stringify(body), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+  },
+};
+
+let db;
+let env;
+let cookie;
+
+async function call(path, opts = {}) {
+  return worker.fetch(req(path, { cookie, ...opts }), env);
+}
+
+async function jsonOf(res) {
+  return res.json();
+}
+
+before(async () => {
+  const files = (await readdir(join(root, 'migrations'))).filter((f) => f.endsWith('.sql')).sort();
+  const schema = (
+    await Promise.all(files.map((f) => readFile(join(root, 'migrations', f), 'utf8')))
+  ).join('\n');
+  db = await createTestDb(schema);
+  env = { ...ENV, DB: db };
+});
+
+test('健康检查不需要登录', async () => {
+  const res = await call('/api/health');
+  assert.equal(res.status, 200);
+  assert.equal((await jsonOf(res)).ok, true);
+});
+
+test('非本地 HTTP 请求 301 跳转到 HTTPS（保留路径与查询串）', async () => {
+  const res = await worker.fetch(new Request('http://subtrack.irin.im/pricing?from=mail'), env);
+  assert.equal(res.status, 301);
+  assert.equal(res.headers.get('location'), 'https://subtrack.irin.im/pricing?from=mail');
+  // 本地开发地址不跳转
+  const local = await worker.fetch(new Request('http://127.0.0.1:8787/api/health'), env);
+  assert.equal(local.status, 200);
+  // 本地 wrangler dev 配置了自定义域路由时，额外用 LOCAL_DEV=1 跳过跳转
+  const dev = await worker.fetch(new Request('http://subtrack.irin.im/api/health'), { ...env, LOCAL_DEV: '1' });
+  assert.equal(dev.status, 200);
+});
+
+test('未登录时访问数据接口返回 401', async () => {
+  const res = await call('/api/members');
+  assert.equal(res.status, 401);
+});
+
+test('缺少环境变量时 /api/session 提示未配置', async () => {
+  const res = await worker.fetch(req('/api/session'), { DB: db });
+  const body = await jsonOf(res);
+  assert.equal(body.configured, false);
+  assert.deepEqual(body.missing.sort(), ['ACCESS_PASSWORD', 'SESSION_SECRET']);
+});
+
+test('错误口令登录失败', async () => {
+  const res = await call('/api/login', { method: 'POST', body: { password: 'wrong' } });
+  assert.equal(res.status, 401);
+  assert.equal(cookieValue(res), null);
+});
+
+test('正确口令登录并拿到会话 Cookie', async () => {
+  const res = await call('/api/login', { method: 'POST', body: { password: 'let-me-in' } });
+  assert.equal(res.status, 200);
+  const c = cookieValue(res);
+  assert.ok(c && c.startsWith('subtrack_session='));
+  assert.match(res.headers.get('set-cookie'), /HttpOnly/);
+  assert.match(res.headers.get('set-cookie'), /SameSite=Lax/);
+  cookie = c;
+
+  const session = await (await call('/api/session')).json();
+  assert.equal(session.authed, true);
+});
+
+test('伪造 Cookie 无法通过校验', async () => {
+  const forged = cookie.slice(0, -4) + 'dead';
+  assert.notEqual(forged, cookie);
+  const res = await worker.fetch(req('/api/members', { cookie: forged }), env);
+  assert.equal(res.status, 401);
+});
+
+test('创建会员，重名返回 409', async () => {
+  const res = await call('/api/members', {
+    method: 'POST',
+    body: { name: 'Netflix 高级版', platform: 'Netflix', category: '视频', owner: '我' },
+  });
+  assert.equal(res.status, 201);
+  const body = await jsonOf(res);
+  assert.ok(body.member.id);
+  assert.equal(body.member.name, 'Netflix 高级版');
+
+  const dup = await call('/api/members', { method: 'POST', body: { name: 'Netflix 高级版' } });
+  assert.equal(dup.status, 409);
+});
+
+test('会员名为空校验失败', async () => {
+  const res = await call('/api/members', { method: 'POST', body: { name: '   ' } });
+  assert.equal(res.status, 400);
+  const body = await jsonOf(res);
+  assert.equal(body.field, 'name');
+});
+
+test('创建会员时可同时写入首条记录并自动推算到期日', async () => {
+  const res = await call('/api/members', {
+    method: 'POST',
+    body: {
+      name: '网易云音乐',
+      platform: '网易云',
+      category: '音乐',
+      record: { price: 15, currency: 'CNY', period: 'month', start_date: '2024-01-01' },
+    },
+  });
+  assert.equal(res.status, 201);
+  const { member } = await jsonOf(res);
+  const list = await (await call('/api/members')).json();
+  const m = list.members.find((x) => x.id === member.id);
+  assert.equal(m.records.length, 1);
+  assert.equal(m.records[0].expiry_date, '2024-01-31');
+  assert.equal(m.records[0].monthly_cost, 15);
+});
+
+test('记录的到期日可显式指定，早于开始日会被拒绝', async () => {
+  const members = await (await call('/api/members')).json();
+  const m = members.members.find((x) => x.name === 'Netflix 高级版');
+
+  const bad = await call('/api/records', {
+    method: 'POST',
+    body: { member_id: m.id, price: 100, period: 'month', start_date: '2024-03-01', expiry_date: '2024-02-01' },
+  });
+  assert.equal(bad.status, 400);
+  assert.equal((await jsonOf(bad)).field, 'expiry_date');
+
+  const ok = await call('/api/records', {
+    method: 'POST',
+    body: { member_id: m.id, price: 120, currency: 'CNY', period: 'year', start_date: '2024-03-01' },
+  });
+  assert.equal(ok.status, 201);
+  const rec = (await jsonOf(ok)).record;
+  assert.equal(rec.expiry_date, '2025-02-28');
+  assert.equal(rec.daily_cost, 0.33);
+});
+
+test('修改记录后到期日按新参数重算', async () => {
+  const list = await (await call('/api/records')).json();
+  const rec = list.records.find((r) => r.period === 'year');
+  const res = await call(`/api/records/${rec.id}`, {
+    method: 'PATCH',
+    body: { period: 'month', start_date: '2024-04-10' },
+  });
+  assert.equal(res.status, 200);
+  const updated = (await jsonOf(res)).record;
+  assert.equal(updated.expiry_date, '2024-05-09');
+  assert.equal(updated.price, 120); // 未传的字段保持原值
+});
+
+test('一键续费从上一期到期日次日开始', async () => {
+  const list = await (await call('/api/records')).json();
+  const rec = list.records.find((r) => r.start_date === '2024-04-10');
+  const res = await call(`/api/records/${rec.id}/renew`, { method: 'POST', body: { price: 130 } });
+  assert.equal(res.status, 201);
+  const renewed = (await jsonOf(res)).record;
+  assert.equal(renewed.start_date, '2024-05-10');
+  assert.equal(renewed.expiry_date, '2024-06-09');
+  assert.equal(renewed.price, 130);
+});
+
+test('会员视图按到期时间排序并附带汇总', async () => {
+  const body = await (await call('/api/members')).json();
+  assert.ok(body.members.length >= 2);
+  assert.ok(body.summary.counts.total >= 2);
+  const netflix = body.members.find((m) => m.name === 'Netflix 高级版');
+  assert.equal(netflix.record_count, 2);
+  assert.equal(netflix.total_paid, 250);
+  assert.ok(netflix.current.monthly_cost_cny > 0);
+  assert.ok(netflix.current.daily_cost_cny > 0);
+  assert.ok(['expired', 'expiring', 'active'].includes(netflix.status));
+});
+
+test('导出 CSV 带 BOM 和表头', async () => {
+  const res = await call('/api/export?format=csv');
+  assert.equal(res.status, 200);
+  assert.match(res.headers.get('content-type'), /text\/csv/);
+  assert.match(res.headers.get('content-disposition'), /subtrack-/);
+  const buf = new Uint8Array(await res.arrayBuffer());
+  // UTF-8 BOM：EF BB BF，保证 Excel 正确识别中文
+  assert.deepEqual(Array.from(buf.slice(0, 3)), [0xef, 0xbb, 0xbf]);
+  const text = new TextDecoder().decode(buf);
+  assert.ok(text.includes('会员,平台,分类'));
+  assert.ok(text.includes('折合人民币月成本,折合人民币日成本,备注'));
+  assert.ok(text.includes('Netflix 高级版'));
+});
+
+test('导出 JSON 包含会员与记录', async () => {
+  const body = await (await call('/api/export?format=json')).json();
+  assert.ok(body.members.length >= 2);
+  assert.ok(body.records.length >= 3);
+  assert.ok(body.records.every((r) => typeof r.daily_cost_cny === 'number'));
+  assert.ok(body.today);
+});
+
+test('删除会员会级联删除其记录', async () => {
+  const body = await (await call('/api/members')).json();
+  const target = body.members.find((m) => m.name === '网易云音乐');
+  const res = await call(`/api/members/${target.id}`, { method: 'DELETE' });
+  assert.equal(res.status, 200);
+  const records = await (await call(`/api/records?member_id=${target.id}`)).json();
+  assert.equal(records.records.length, 0);
+
+  const missing = await call(`/api/members/${target.id}`, { method: 'DELETE' });
+  assert.equal(missing.status, 404);
+});
+
+test('新增会员的首条记录可以只填结束时间，自动按周期倒推开始日', async () => {
+  const res = await call('/api/members', {
+    method: 'POST',
+    body: {
+      name: '倒推到期测试会员',
+      platform: '自动化',
+      record: { price: 88, currency: 'CNY', period: 'month', expiry_date: '2027-03-31' },
+    },
+  });
+  assert.equal(res.status, 201);
+  const { member } = await jsonOf(res);
+  const list = await jsonOf(await call(`/api/records?member_id=${member.id}`));
+  assert.equal(list.records.length, 1);
+  assert.equal(list.records[0].expiry_date, '2027-03-31');
+  assert.equal(list.records[0].start_date, '2027-03-01');
+  assert.equal(list.records[0].monthly_cost, 88);
+  assert.ok(list.records[0].days_left >= 90);
+
+  const removed = await call(`/api/members/${member.id}`, { method: 'DELETE' });
+  assert.equal(removed.status, 200);
+});
+
+test('既没有开始日期也没有结束时间的记录会被拒绝并指出字段', async () => {
+  const members = await jsonOf(await call('/api/members'));
+  const target = members.members[0];
+  const res = await call('/api/records', {
+    method: 'POST',
+    body: { member_id: target.id, price: 20, currency: 'CNY', period: 'month' },
+  });
+  assert.equal(res.status, 400);
+  const err = await jsonOf(res);
+  assert.equal(err.field, 'start_date');
+});
+
+test('退出登录后 Cookie 失效', async () => {
+  const res = await call('/api/logout', { method: 'POST' });
+  assert.equal(res.status, 200);
+  assert.match(res.headers.get('set-cookie'), /Max-Age=0/);
+});
+
+test('未知接口返回 404', async () => {
+  const res = await call('/api/nope');
+  assert.equal(res.status, 404);
+});
