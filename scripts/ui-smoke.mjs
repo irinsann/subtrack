@@ -166,8 +166,8 @@ try {
     f.name.value = ${JSON.stringify(newName)};
     f.platform.value = '自动化';
     f.r_price.value = '68';
-    f.r_period.value = 'quarter';
     f.r_start.value = '2026-12-01';
+    f.r_end.value = '2027-02-28';
     f.requestSubmit();
     return true;
   })()`);

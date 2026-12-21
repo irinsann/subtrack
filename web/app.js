@@ -4,7 +4,8 @@
 // 与服务端共用同一份周期推算实现（build.mjs 会把 src/lib/dates.js 复制到 public/lib/）
 import {
   calcExpiry,
-  inferStartFromExpiry,
+  inferPeriodFromRange,
+  MAX_CUSTOM_PERIOD_VALUE,
   addDays,
   daysBetween,
   isValidDate,
@@ -1064,7 +1065,7 @@ function showFormError(form, errEl, err) {
   form.querySelectorAll('[aria-invalid="true"]').forEach((el) => el.removeAttribute('aria-invalid'));
   const aliases =
     form.id === 'member-form'
-      ? { price: 'r_price', currency: 'r_currency', period: 'r_period', start_date: 'r_start', expiry_date: 'r_end' }
+      ? { price: 'r_price', currency: 'r_currency', start_date: 'r_start', expiry_date: 'r_end' }
       : {};
   const fieldName = err.field ? aliases[err.field] || err.field : null;
   if (!fieldName || !form.elements) return;
@@ -1342,41 +1343,34 @@ function openFxModal() {
 }
 
 /**
- * 新增会员时首条价格记录的日期控件：
- * - 按开始日推算：填开始日，实时显示预计到期日与剩余天数
- * - 按结束时间倒推：填到期日，按周期倒推参考开始日，并实时显示剩余 / 已过期天数
+ * 新增会员首条记录：合并为统一的服务起止日期区间。
+ * 开始时间与结束时间都可自由修改，周期由区间自动识别，并实时显示周期与剩余天数。
  */
 function bindFirstRecordControls(form) {
-  const modeGroup = form.querySelector('[data-role=record-mode]');
-  const startField = form.querySelector('[data-role=r_start_field]');
-  const endField = form.querySelector('[data-role=r_end_field]');
   const startInput = form.elements.namedItem('r_start');
   const endInput = form.elements.namedItem('r_end');
-  const periodEl = form.elements.namedItem('r_period');
   const forecast = form.querySelector('[data-role=r_forecast]');
   const forecastText = form.querySelector('[data-role=r_forecast_text]');
   const forecastLeft = form.querySelector('[data-role=r_forecast_left]');
-  if (!modeGroup || !startField || !endField || !startInput || !endInput || !periodEl || !forecast) {
-    return { getMode: () => 'start' };
+  if (!startInput || !endInput || !forecast || !forecastText || !forecastLeft) {
+    return { getInferred: () => inferPeriodFromRange(startInput?.value, endInput?.value) };
   }
-  let mode = 'start';
-  let endTouched = false;
 
   function updateForecast() {
     forecast.classList.remove('is-ok', 'is-warn', 'is-danger', 'is-bad');
+    const start = startInput.value;
+    const end = endInput.value;
     try {
-      let endDate;
-      if (mode === 'start') {
-        if (!isValidDate(startInput.value)) throw new Error('start');
-        endDate = calcExpiry(startInput.value, periodEl.value, 1, 'month');
-        forecastText.textContent = `预计结束：${endDate} · 到期日当天仍可用`;
-      } else {
-        if (!isValidDate(endInput.value)) throw new Error('end');
-        endDate = endInput.value;
-        const inferred = inferStartFromExpiry(endDate, periodEl.value, 1, 'month');
-        forecastText.textContent = `倒推开始：${inferred} · 到期日当天仍可用`;
-      }
-      const left = daysBetween(todayISO(), endDate);
+      if (!isValidDate(start)) throw new Error('请选择合法的服务开始时间');
+      if (!isValidDate(end)) throw new Error('请选择合法的服务结束时间');
+      if (end < start) throw new Error('结束时间不能早于开始时间');
+      const inferred = inferPeriodFromRange(start, end);
+      const periodLabel =
+        inferred.period === 'custom'
+          ? `自定义（每 ${inferred.period_value} ${UNIT_LABELS[inferred.period_unit] || ''}）`
+          : PERIOD_LABELS[inferred.period] || inferred.period;
+      forecastText.textContent = `自动周期：${periodLabel} · ${start} → ${end}`;
+      const left = daysBetween(todayISO(), end);
       let tone;
       if (left < 0) {
         forecastLeft.textContent = `已过期 ${-left} 天`;
@@ -1389,43 +1383,17 @@ function bindFirstRecordControls(form) {
         tone = left <= 7 ? 'warn' : 'ok';
       }
       forecast.classList.add(`is-${tone}`);
-    } catch {
-      forecastText.textContent =
-        mode === 'start' ? '请选择合法的开始日期' : '请选择合法的结束时间（到期日）';
+    } catch (err) {
+      forecastText.textContent = err.message || '请选择合法的服务开始时间和结束时间';
       forecastLeft.textContent = '—';
       forecast.classList.add('is-bad');
     }
   }
 
-  function setMode(next) {
-    mode = next === 'end' ? 'end' : 'start';
-    for (const btn of modeGroup.querySelectorAll('[data-record-mode]')) {
-      btn.setAttribute('aria-pressed', String(btn.dataset.recordMode === mode));
-    }
-    const isEnd = mode === 'end';
-    startField.classList.toggle('hidden', isEnd);
-    endField.classList.toggle('hidden', !isEnd);
-    startInput.required = !isEnd;
-    endInput.required = isEnd;
-    if (isEnd && !endTouched) endInput.value = calcExpiry(todayISO(), periodEl.value, 1, 'month');
-    updateForecast();
-  }
-
-  modeGroup.addEventListener('click', (e) => {
-    const btn = e.target.closest('[data-record-mode]');
-    if (btn) setMode(btn.dataset.recordMode);
-  });
-  periodEl.addEventListener('change', () => {
-    if (mode === 'end' && !endTouched) endInput.value = calcExpiry(todayISO(), periodEl.value, 1, 'month');
-    updateForecast();
-  });
   startInput.addEventListener('input', updateForecast);
-  endInput.addEventListener('input', () => {
-    endTouched = true;
-    updateForecast();
-  });
-  setMode('start');
-  return { getMode: () => mode };
+  endInput.addEventListener('input', updateForecast);
+  updateForecast();
+  return { getInferred: () => inferPeriodFromRange(startInput.value, endInput.value) };
 }
 
 function openMemberForm(member = null) {
@@ -1469,10 +1437,6 @@ function openMemberForm(member = null) {
                <span class="section-title">首条价格记录</span>
                <span class="section-note">可选</span>
              </div>
-             <div class="record-mode" role="group" aria-label="首条记录的日期填写方式" data-role="record-mode">
-               <button type="button" class="mode-btn" data-record-mode="start" aria-pressed="true">按开始日推算</button>
-               <button type="button" class="mode-btn" data-record-mode="end" aria-pressed="false">按结束时间倒推</button>
-             </div>
              <div class="form-grid">
                <label class="field">
                   <span class="field-label">价格</span>
@@ -1484,20 +1448,16 @@ function openMemberForm(member = null) {
                  <select name="r_currency">${currencyOptions('CNY')}</select>
                </label>
                <label class="field">
-                 <span class="field-label">周期</span>
-                 <select name="r_period">${periodOptions('month', { allowCustom: false })}</select>
-               </label>
-               <label class="field" data-role="r_start_field">
-                 <span class="field-label">开始日期</span>
+                 <span class="field-label">服务开始时间</span>
                  <input name="r_start" type="date" value="${todayISO()}" />
                </label>
-               <label class="field hidden" data-role="r_end_field">
-                 <span class="field-label">结束时间（到期日）</span>
+               <label class="field">
+                 <span class="field-label">服务结束时间（到期日）</span>
                  <input name="r_end" type="date" value="${calcExpiry(todayISO(), 'month')}" />
                </label>
              </div>
              <div class="date-forecast" data-role="r_forecast" aria-live="polite">
-               <span class="forecast-text" data-role="r_forecast_text">—</span>
+               <span class="forecast-text" data-role="r_forecast_text">周期将按起止时间自动计算</span>
                <span class="forecast-left" data-role="r_forecast_left">—</span>
              </div>`
       }
@@ -1534,43 +1494,46 @@ function openMemberForm(member = null) {
       note: fd.get('note'),
     };
     if (!isEdit && firstRecord) {
-      const mode = firstRecord.getMode();
       const priceRaw = String(fd.get('r_price') ?? '').trim();
-      if (mode === 'end' || priceRaw !== '') {
-        if (priceRaw === '') {
-          showFormError(e.target, errEl, {
-            message: '按结束时间倒推时，请同时填写首条记录的价格',
-            field: 'r_price',
-          });
-          return;
-        }
+      // 首条记录可选：填了价格才创建记录；只建会员时可留空
+      if (priceRaw !== '') {
         const price = Number(priceRaw);
         if (!Number.isFinite(price) || price < 0) {
           showFormError(e.target, errEl, { message: '价格必须是非负数字', field: 'r_price' });
           return;
         }
         const currency = fd.get('r_currency');
-        const period = fd.get('r_period');
-        if (mode === 'start') {
-          const startDate = String(fd.get('r_start') || '');
-          if (!isValidDate(startDate)) {
-            showFormError(e.target, errEl, { message: '请选择合法的开始日期', field: 'r_start' });
-            return;
-          }
-          payload.record = { price, currency, period, start_date: startDate };
-        } else {
-          const expiryDate = String(fd.get('r_end') || '');
-          if (!isValidDate(expiryDate)) {
-            showFormError(e.target, errEl, { message: '请选择合法的结束时间（到期日）', field: 'r_end' });
-            return;
-          }
-          payload.record = {
-            price,
-            currency,
-            period,
-            start_date: inferStartFromExpiry(expiryDate, period, 1, 'month'),
-            expiry_date: expiryDate,
-          };
+        const startDate = String(fd.get('r_start') || '');
+        const expiryDate = String(fd.get('r_end') || '');
+        if (!isValidDate(startDate)) {
+          showFormError(e.target, errEl, { message: '请选择合法的服务开始时间', field: 'r_start' });
+          return;
+        }
+        if (!isValidDate(expiryDate)) {
+          showFormError(e.target, errEl, { message: '请选择合法的服务结束时间（到期日）', field: 'r_end' });
+          return;
+        }
+        if (expiryDate < startDate) {
+          showFormError(e.target, errEl, { message: '结束时间不能早于开始时间', field: 'r_end' });
+          return;
+        }
+        let inferred;
+        try {
+          inferred = firstRecord.getInferred();
+        } catch (err) {
+          showFormError(e.target, errEl, { message: err.message || '无法自动计算周期', field: 'r_end' });
+          return;
+        }
+        payload.record = {
+          price,
+          currency,
+          period: inferred.period,
+          start_date: startDate,
+          expiry_date: expiryDate,
+        };
+        if (inferred.period === 'custom') {
+          payload.record.period_value = inferred.period_value;
+          payload.record.period_unit = inferred.period_unit;
         }
       }
     }
@@ -1628,7 +1591,7 @@ function openRecordForm(member, record = null) {
         <label class="field span-2" data-role="custom" style="display:none">
           <span class="field-label">自定义时长</span>
           <div style="display:flex; gap:8px">
-            <input name="period_value" type="number" min="1" max="600" value="${record?.period_value || 1}" style="flex:1" />
+            <input name="period_value" type="number" min="1" max="${MAX_CUSTOM_PERIOD_VALUE}" value="${record?.period_value || 1}" style="flex:1" />
             <select name="period_unit" style="flex:1">
               ${Object.entries(UNIT_LABELS)
                 .map(

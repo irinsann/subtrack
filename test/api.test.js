@@ -269,6 +269,75 @@ test('既没有开始日期也没有结束时间的记录会被拒绝并指出�
   assert.equal(err.field, 'start_date');
 });
 
+test('同时给出自定义开始/结束日期且省略 period 时自动计算周期', async () => {
+  const name = '自动周期测试会员';
+  const created = await call('/api/members', {
+    method: 'POST',
+    body: {
+      name,
+      record: {
+        price: 90,
+        currency: 'CNY',
+        start_date: '2027-01-01',
+        expiry_date: '2027-02-14',
+      },
+    },
+  });
+  assert.equal(created.status, 201);
+  const { member } = await jsonOf(created);
+  const records = await jsonOf(await call(`/api/records?member_id=${member.id}`));
+  assert.equal(records.records.length, 1);
+  const custom = records.records[0];
+  assert.equal(custom.period, 'custom');
+  assert.equal(custom.period_value, 45);
+  assert.equal(custom.period_unit, 'day');
+  assert.equal(custom.start_date, '2027-01-01');
+  assert.equal(custom.expiry_date, '2027-02-14');
+  assert.equal(custom.monthly_cost, 60);
+  assert.equal(custom.daily_cost, 2);
+
+  // 标准周期同样可由起止日期自动识别；显式指定的 period 仍优先
+  const members = await jsonOf(await call('/api/members'));
+  const target = members.members.find((m) => m.name !== name);
+  const half = await call('/api/records', {
+    method: 'POST',
+    body: {
+      member_id: target.id,
+      price: 180,
+      currency: 'CNY',
+      start_date: '2027-01-01',
+      expiry_date: '2027-06-30',
+    },
+  });
+  assert.equal(half.status, 201);
+  const halfRecord = (await jsonOf(half)).record;
+  assert.equal(halfRecord.period, 'half_year');
+  assert.equal(halfRecord.period_value, 1);
+  assert.equal(halfRecord.period_unit, 'month');
+  assert.equal(halfRecord.expiry_date, '2027-06-30');
+  assert.equal(halfRecord.monthly_cost, 30);
+  assert.equal(halfRecord.daily_cost, 1);
+
+  const explicit = await call('/api/records', {
+    method: 'POST',
+    body: {
+      member_id: member.id,
+      price: 30,
+      currency: 'CNY',
+      period: 'month',
+      period_value: 1,
+      period_unit: 'month',
+      start_date: '2027-01-01',
+      expiry_date: '2027-02-14',
+    },
+  });
+  assert.equal(explicit.status, 201);
+  assert.equal((await jsonOf(explicit)).record.period, 'month');
+
+  assert.equal((await call(`/api/records/${halfRecord.id}`, { method: 'DELETE' })).status, 200);
+  assert.equal((await call(`/api/members/${member.id}`, { method: 'DELETE' })).status, 200);
+});
+
 test('退出登录后 Cookie 失效', async () => {
   const res = await call('/api/logout', { method: 'POST' });
   assert.equal(res.status, 200);

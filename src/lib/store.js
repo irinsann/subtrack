@@ -5,6 +5,8 @@ import {
   isValidDate,
   calcExpiry,
   inferStartFromExpiry,
+  inferPeriodFromRange,
+  MAX_CUSTOM_PERIOD_VALUE,
   clampStr,
   round2,
   monthlyCost,
@@ -102,7 +104,9 @@ export function normalizeRecordInput(body, { partial = false } = {}) {
   }
   if (body.period_value !== undefined) {
     const v = Math.floor(Number(body.period_value));
-    if (!Number.isFinite(v) || v < 1 || v > 600) throw new ValidationError('自定义时长需在 1-600 之间', 'period_value');
+    if (!Number.isFinite(v) || v < 1 || v > MAX_CUSTOM_PERIOD_VALUE) {
+      throw new ValidationError(`自定义时长需在 1-${MAX_CUSTOM_PERIOD_VALUE} 之间`, 'period_value');
+    }
     out.period_value = v;
   }
   if (body.period_unit !== undefined) {
@@ -157,6 +161,22 @@ export function resolveRecord(base, patch, { isCreate }) {
   }
   if (merged.expiry_date < startDate) {
     throw new ValidationError('到期日期不能早于开始日期', 'expiry_date');
+  }
+  // 新增记录时同时给了自定义开始/结束日期、但没有指定周期：自动计算周期
+  if (isCreate && patch.period === undefined && patch.start_date !== undefined && hasExplicitExpiry) {
+    try {
+      const inferred = inferPeriodFromRange(merged.start_date, patch.expiry_date);
+      merged.period = inferred.period;
+      if (inferred.period === 'custom') {
+        merged.period_value = inferred.period_value;
+        merged.period_unit = inferred.period_unit;
+      } else {
+        merged.period_value = 1;
+        merged.period_unit = 'month';
+      }
+    } catch (err) {
+      throw new ValidationError(err.message || '无法自动计算周期', 'expiry_date');
+    }
   }
   if (merged.price === undefined) merged.price = 0;
   if (!merged.currency) merged.currency = 'CNY';

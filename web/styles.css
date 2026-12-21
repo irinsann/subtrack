@@ -3840,51 +3840,7 @@ body {
   color: #39150c;
 }
 
-/* ---------- 新增会员：首条记录的日期填写方式（开始日推算 / 结束时间倒推） ---------- */
-
-.record-mode {
-  display: inline-flex;
-  align-self: start;
-  gap: 2px;
-  width: fit-content;
-  max-width: 100%;
-  padding: 3px;
-  border: 1px solid var(--line);
-  border-radius: 9px;
-  background: var(--surface-2);
-}
-
-.mode-btn {
-  height: 28px;
-  padding: 0 11px;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--text-2);
-  font-family: var(--font-ui);
-  font-size: 12px;
-  font-weight: 650;
-  white-space: nowrap;
-  cursor: pointer;
-  transition: background 0.15s, color 0.15s;
-}
-
-.mode-btn:hover {
-  background: var(--surface);
-  color: var(--text);
-}
-
-.mode-btn[aria-pressed='true'],
-.mode-btn[aria-pressed='true']:hover {
-  background: var(--butter);
-  color: #172033;
-  box-shadow: var(--shadow-xs);
-}
-
-.mode-btn:focus-visible {
-  outline: none;
-  box-shadow: var(--ring);
-}
+/* ---------- 新增会员：自定义服务起止日期，周期自动计算 ---------- */
 
 .date-forecast {
   display: flex;

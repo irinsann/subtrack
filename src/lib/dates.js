@@ -63,6 +63,9 @@ export const PERIODS = {
 
 export const PERIOD_UNITS = ['day', 'week', 'month', 'year'];
 
+/** 自定义周期的最大数值：按天时约 100 年，足够覆盖长期服务区间 */
+export const MAX_CUSTOM_PERIOD_VALUE = 36500;
+
 export const CURRENCIES = ['CNY', 'USD', 'HKD', 'EUR', 'JPY', 'TWD', 'GBP'];
 
 /**
@@ -137,6 +140,57 @@ export function inferStartFromExpiry(expiryDate, period = 'month', periodValue =
     default:
       throw new Error('未知的自定义时长单位');
   }
+}
+
+/**
+ * 同时已知服务开始日与结束日（到期日，含首尾）时，自动识别计费周期。
+ * 优先匹配标准周期：day / week / month / quarter / half_year / year；
+ * 否则按自然月优先于周优先于天，归为 custom（如 2 个月、2 周、45 天）。
+ * 标准周期使用与 calcExpiry 完全相同的正向边界，避免“显示按季但实际差一天”。
+ * 返回 { period } 或 { period: 'custom', period_value, period_unit }。
+ */
+export function inferPeriodFromRange(startDate, expiryDate) {
+  if (!isValidDate(startDate)) throw new Error('服务开始日期不是合法日期');
+  if (!isValidDate(expiryDate)) throw new Error('服务结束日期不是合法日期');
+  if (expiryDate < startDate) throw new Error('结束时间不能早于开始时间');
+
+  for (const period of ['day', 'week', 'month', 'quarter', 'half_year', 'year']) {
+    if (calcExpiry(startDate, period) === expiryDate) return { period };
+  }
+
+  const [sy, sm] = startDate.split('-').map(Number);
+  const [ey, em] = expiryDate.split('-').map(Number);
+  const yearDiff = ey - sy;
+  const monthDiff = yearDiff * 12 + (em - sm);
+
+  // 自定义整年（≥2 年）：起点在月初时结束日会落在上一个月末，故检查 diff 与 diff+1
+  for (const n of new Set([yearDiff, yearDiff + 1])) {
+    if (n >= 2 && n <= MAX_CUSTOM_PERIOD_VALUE && calcExpiry(startDate, 'custom', n, 'year') === expiryDate) {
+      return { period: 'custom', period_value: n, period_unit: 'year' };
+    }
+  }
+
+  // 自定义整月（≥2 个月）
+  for (const n of new Set([monthDiff, monthDiff + 1])) {
+    if (n >= 2 && n <= MAX_CUSTOM_PERIOD_VALUE && calcExpiry(startDate, 'custom', n, 'month') === expiryDate) {
+      return { period: 'custom', period_value: n, period_unit: 'month' };
+    }
+  }
+
+  const covered = daysBetween(startDate, expiryDate) + 1;
+  // 自定义整周（≥2 周）
+  if (covered % 7 === 0) {
+    const weeks = covered / 7;
+    if (weeks >= 2 && weeks <= MAX_CUSTOM_PERIOD_VALUE) {
+      return { period: 'custom', period_value: weeks, period_unit: 'week' };
+    }
+  }
+
+  // 其余按天表达
+  if (covered >= 1 && covered <= MAX_CUSTOM_PERIOD_VALUE) {
+    return { period: 'custom', period_value: covered, period_unit: 'day' };
+  }
+  throw new Error(`时间跨度超过 ${MAX_CUSTOM_PERIOD_VALUE} 天，无法自动计算周期`);
 }
 
 /** 两个日期之间的天数差（b - a），按 UTC 零点算 */

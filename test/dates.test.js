@@ -5,6 +5,8 @@ import {
   isValidDate,
   calcExpiry,
   inferStartFromExpiry,
+  inferPeriodFromRange,
+  MAX_CUSTOM_PERIOD_VALUE,
   addMonths,
   addDays,
   daysBetween,
@@ -109,6 +111,86 @@ test('inferStartFromExpiry：非法输入抛错', () => {
   assert.throws(() => inferStartFromExpiry('2024-02-30', 'month'));
   assert.throws(() => inferStartFromExpiry('2024-01-31', 'nope'));
   assert.throws(() => inferStartFromExpiry('2024-01-31', 'custom', 1, 'nope'));
+});
+
+test('inferPeriodFromRange：自定义起止日期自动识别标准周期', () => {
+  const cases = [
+    ['2024-01-01', '2024-01-01', 'day'],
+    ['2024-01-01', '2024-01-07', 'week'],
+    ['2024-01-01', '2024-01-31', 'month'],
+    ['2024-01-31', '2024-02-29', 'month'],
+    ['2023-01-31', '2023-02-28', 'month'],
+    ['2024-01-01', '2024-03-31', 'quarter'],
+    ['2024-01-15', '2024-04-14', 'quarter'],
+    ['2024-01-01', '2024-06-30', 'half_year'],
+    ['2024-01-01', '2024-12-31', 'year'],
+    ['2024-02-29', '2025-02-28', 'year'],
+    ['2024-01-31', '2025-01-30', 'year'],
+  ];
+  for (const [start, end, period] of cases) {
+    assert.deepEqual(inferPeriodFromRange(start, end), { period }, `${start} → ${end}`);
+    // 识别结果必须与正向 calcExpiry 完全一致
+    assert.equal(calcExpiry(start, period), end);
+  }
+});
+
+test('inferPeriodFromRange：非标准区间自动归为自定义周期', () => {
+  assert.deepEqual(inferPeriodFromRange('2024-01-01', '2025-12-31'), {
+    period: 'custom',
+    period_value: 2,
+    period_unit: 'year',
+  });
+  assert.deepEqual(inferPeriodFromRange('2024-07-01', '2026-06-30'), {
+    period: 'custom',
+    period_value: 2,
+    period_unit: 'year',
+  });
+  assert.deepEqual(inferPeriodFromRange('2024-01-15', '2024-03-14'), {
+    period: 'custom',
+    period_value: 2,
+    period_unit: 'month',
+  });
+  assert.deepEqual(inferPeriodFromRange('2024-01-01', '2024-02-29'), {
+    period: 'custom',
+    period_value: 2,
+    period_unit: 'month',
+  });
+  assert.deepEqual(inferPeriodFromRange('2024-01-01', '2024-01-14'), {
+    period: 'custom',
+    period_value: 2,
+    period_unit: 'week',
+  });
+  assert.deepEqual(inferPeriodFromRange('2024-01-01', '2024-02-14'), {
+    period: 'custom',
+    period_value: 45,
+    period_unit: 'day',
+  });
+  assert.deepEqual(inferPeriodFromRange('2024-01-01', '2024-01-10'), {
+    period: 'custom',
+    period_value: 10,
+    period_unit: 'day',
+  });
+  const end400 = addDays('2024-01-01', 399);
+  assert.deepEqual(inferPeriodFromRange('2024-01-01', end400), {
+    period: 'custom',
+    period_value: 400,
+    period_unit: 'day',
+  });
+  // 100 年整年仍可识别
+  assert.deepEqual(inferPeriodFromRange('1926-01-01', '2025-12-31'), {
+    period: 'custom',
+    period_value: 100,
+    period_unit: 'year',
+  });
+});
+
+test('inferPeriodFromRange：非法日期、倒序与超长零散区间抛错', () => {
+  assert.throws(() => inferPeriodFromRange('2024-02-30', '2024-03-01'), /开始日期/);
+  assert.throws(() => inferPeriodFromRange('2024-03-01', '2024-02-30'), /结束日期/);
+  assert.throws(() => inferPeriodFromRange('2024-03-02', '2024-03-01'), /不能早于/);
+  // 超过 100 年，且不是整年 / 整月 / 整周，无法用自定义周期表达
+  assert.throws(() => inferPeriodFromRange('1900-01-01', '2026-12-30'), /无法自动计算周期/);
+  assert.equal(MAX_CUSTOM_PERIOD_VALUE, 36500);
 });
 
 test('每个到期日的覆盖天数与周期语义一致', () => {
