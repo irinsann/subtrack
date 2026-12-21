@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "description": "会员订阅价格 / 到期时间记录服务（Cloudflare Workers + D1 + Pages）",
-  "license": "MIT",
+  "license": "SEE LICENSE IN LICENSE",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/irinsann/subtrack.git"

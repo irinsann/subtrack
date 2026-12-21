@@ -1,7 +1,7 @@
 # 会员订阅台账（subtrack）
 
 [![CI](https://github.com/irinsann/subtrack/actions/workflows/ci.yml/badge.svg)](https://github.com/irinsann/subtrack/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![License: MITNC-1.0](https://img.shields.io/badge/license-MITNC--1.0-yellow.svg)](LICENSE)
 
 一个可以部署到 **Cloudflare Workers** 或 **Cloudflare Pages** 的小服务，用来记录各个会员的价格和到期时间。
 
@@ -476,7 +476,7 @@ node scripts/ui-enddate-smoke.mjs http://127.0.0.1:8787 你的口令
 ## 开源与自部署
 
 - **仓库**：https://github.com/irinsann/subtrack
-- **License**：[MIT](LICENSE)（可自由使用、修改、分发与商用，保留版权与许可声明即可）
+- **License**：[MITNC-1.0（MIT + NO CLAUDE）](LICENSE) —— 对 Anthropic 及其关联方、Claude 等排除方之外的任何人，可按 MIT 式宽松条款使用、修改、分发与商用；须保留版权与许可声明，衍生作品不得向排除方再许可。它是 **source-available** 许可，不属于 OSI 认证的开源许可；完整条款见 [LICENSE](LICENSE)，上游模板见 [the-shop/mitnc](https://github.com/the-shop/mitnc)。
 - **CI**：GitHub Actions 在 push / PR 时用 Node 24 运行全部后端测试（`node --test test/*.test.js`），配置见 [.github/workflows/ci.yml](.github/workflows/ci.yml)
 - 第三方字体 Fraunces、Manrope 采用 SIL Open Font License 1.1，许可文本随仓库保存在 `web/fonts/`。
 
