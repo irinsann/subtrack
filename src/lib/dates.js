@@ -58,6 +58,7 @@ export const PERIODS = {
   quarter: { label: '按季（3 个月）', months: 3, days: 0 },
   half_year: { label: '半年', months: 6, days: 0 },
   year: { label: '按年', months: 12, days: 0 },
+  lifetime: { label: '永久', months: 0, days: 0 },
   custom: { label: '自定义', months: 0, days: 0 },
 };
 
@@ -65,6 +66,9 @@ export const PERIOD_UNITS = ['day', 'week', 'month', 'year'];
 
 /** 自定义周期的最大数值：按天时约 100 年，足够覆盖长期服务区间 */
 export const MAX_CUSTOM_PERIOD_VALUE = 36500;
+
+/** 永久会员的到期日哨兵：数据库 expiry_date 为 NOT NULL，查询/排序时视为最远未来 */
+export const LIFETIME_EXPIRY = '9999-12-31';
 
 export const CURRENCIES = ['CNY', 'USD', 'HKD', 'EUR', 'JPY', 'TWD', 'GBP'];
 
@@ -89,6 +93,7 @@ export function addPeriodMonths(startDate, months) {
  */
 export function calcExpiry(startDate, period, periodValue = 1, periodUnit = 'day') {
   if (!isValidDate(startDate)) throw new Error('start_date 不是合法日期');
+  if (period === 'lifetime') return LIFETIME_EXPIRY;
   if (period !== 'custom') {
     const p = PERIODS[period];
     if (!p) throw new Error('未知的周期类型');
@@ -121,6 +126,7 @@ export function calcExpiry(startDate, period, periodValue = 1, periodUnit = 'day
  */
 export function inferStartFromExpiry(expiryDate, period = 'month', periodValue = 1, periodUnit = 'month') {
   if (!isValidDate(expiryDate)) throw new Error('expiry_date 不是合法日期');
+  if (period === 'lifetime') throw new Error('永久会员没有到期日，无法倒推开始日期');
   if (period !== 'custom') {
     const p = PERIODS[period];
     if (!p) throw new Error('未知的周期类型');
@@ -153,6 +159,7 @@ export function inferPeriodFromRange(startDate, expiryDate) {
   if (!isValidDate(startDate)) throw new Error('服务开始日期不是合法日期');
   if (!isValidDate(expiryDate)) throw new Error('服务结束日期不是合法日期');
   if (expiryDate < startDate) throw new Error('结束时间不能早于开始时间');
+  if (expiryDate === LIFETIME_EXPIRY) return { period: 'lifetime' };
 
   for (const period of ['day', 'week', 'month', 'quarter', 'half_year', 'year']) {
     if (calcExpiry(startDate, period) === expiryDate) return { period };
@@ -201,6 +208,7 @@ export function daysBetween(a, b) {
 
 /** 周期换算成"天"的粗略值，用于折算日均价（不追求跨月精确） */
 export function periodToDays(period, periodValue = 1, periodUnit = 'day') {
+  if (period === 'lifetime') return 0;
   if (period !== 'custom') {
     const p = PERIODS[period];
     if (!p) return 30;
@@ -220,6 +228,7 @@ export function coveredDays(startDate, expiryDate) {
 
 /** 折算成"每月多少钱"，方便不同周期之间横向比较 */
 export function monthlyCost(price, period, periodValue = 1, periodUnit = 'day') {
+  if (period === 'lifetime') return 0;
   const days = periodToDays(period, periodValue, periodUnit);
   const p = Number(price) || 0;
   if (days <= 0) return round2(p);
@@ -228,6 +237,7 @@ export function monthlyCost(price, period, periodValue = 1, periodUnit = 'day') 
 
 /** 折算成"每天多少钱" */
 export function dailyCost(price, period, periodValue = 1, periodUnit = 'day') {
+  if (period === 'lifetime') return 0;
   const days = periodToDays(period, periodValue, periodUnit);
   const p = Number(price) || 0;
   if (days <= 0) return round2(p);

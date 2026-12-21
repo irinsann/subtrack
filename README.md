@@ -22,11 +22,15 @@
 ![主界面](screenshots-main.png)
 
 <details>
-<summary>更多截图：新增会员自定义起止时间并自动算周期 / 汇率弹窗 / 详情抽屉 / 表单 / 登录页 / 移动端 / 深色模式</summary>
+<summary>更多截图：新增会员自定义起止时间并自动算周期 / 永久会员 / 汇率弹窗 / 详情抽屉 / 表单 / 登录页 / 移动端 / 深色模式</summary>
 
 **新增会员：自定义服务起止时间，周期自动计算** — 自由填写开始与结束日期，自动识别周期并实时显示剩余天数
 
 ![自定义起止时间自动算周期](screenshots-daterange.png)
+
+**永久会员** — 新增会员时打开「永久会员」开关，填写一次买断价格与开通时间，无到期日
+
+![永久会员选项](screenshots-lifetime.png)
 
 **汇率管理弹窗** — 查看来源、自动/手动模式、手动覆盖或恢复自动更新
 
@@ -63,6 +67,7 @@
 | 会员管理 | 新增 / 编辑 / 删除会员，记录平台、分类、负责人、备注、是否自动续费 |
 | 价格记录 | 每个会员可有多条价格记录（一次购买/续费一条），币种可选**人民币（CNY）或美元（USD）** |
 | 自动算到期 | 新增会员的首条记录直接选择任意**服务开始时间**与**结束时间**，自动识别周期（按天 / 周 / 月 / 季 / 半年 / 年，或自定义 X 天 / 周 / 月 / 年）并实时显示剩余 / 已过期天数；记录表单仍支持手动选周期与到期日 |
+| 永久会员 | 一次买断、无到期日：新增会员可勾选「永久会员」，记录表单也可选择「永久」周期；卡片显示 `∞ 永久有效`，不计入月均 / 日均与续费提醒，不显示续费入口 |
 | 到期提醒 | 顶部深墨「续费概览」统计在册 / 有效 / 7 天内到期 / 已过期；每行会员用大字日期戳标出剩余或已过天数，列表按紧急程度排序 |
 | 日成本 | 每条记录自动计算**日均成本**；卡片、详情抽屉、历史记录、新建表单实时预估、CSV 导出和 API 全部提供 |
 | 成本对比 | 自动把不同周期的价格折算成「月均」「日均」；美元金额同时折合人民币，列表可按月均或日均成本排序 |
@@ -82,6 +87,7 @@
 - **创建后连贯操作**：新增会员成功后自动打开该会员的详情抽屉，可以直接继续补充价格记录或续费。
 - **按情境突出主操作**：已过期或 7 天内到期的会员，详情抽屉把「立即续费」作为主按钮；有效会员则把「新增价格记录」作为主按钮。历史旧记录只保留编辑 / 删除，不再提供续费入口，避免对旧周期重复续费造成重叠；续费弹窗会实时预览新一期的起止日期。
 - **周期自动计算**：新增会员的首条记录不再手选周期，也不再分「按开始日 / 按结束时间」两种模式；自由填写服务开始与结束日期后自动识别周期并实时预览。编辑或续费记录仍沿用原周期，编辑现有自定义周期记录时也保留自定义时长。
+- **永久会员选项**：新增会员的「首条价格记录」区域提供永久会员开关；开启后只需填写买断价格（可留空按 0 元记录）与开通时间，系统自动写入 lifetime 记录并跳过到期日、自动续费与月均 / 日均折算。已有会员也能在新增 / 编辑记录时把周期改为「永久」，或从永久改回普通周期。
 
 ### 到期日规则
 
@@ -114,6 +120,18 @@
 5. **实时状态**：剩余大于 7 天为绿色 `剩余 N 天`；1–7 天为琥珀色；当天到期显示 `今天到期`；已过显示红色 `已过期 N 天`。
 
 > 兼容能力仍保留：`POST /api/members` 的 `record` 或 `POST /api/records` 同时传 `start_date` + `expiry_date` 且省略 `period` 时，服务端会用同一套 `inferPeriodFromRange` 自动计算周期；只传 `expiry_date` + `period`（省略 `start_date`）时，仍会用 `inferStartFromExpiry` 倒推参考开始日。
+
+### 永久会员（一次买断，无到期日）
+
+- **新增会员**：在「首条价格记录」打开「永久会员」开关后，结束时间隐藏，开始时间改称「开通时间」，价格改称「买断价格（可留空）」，自动续费暂时禁用；预览条显示 `永久会员 · 自 YYYY-MM-DD 起长期有效，无到期日 / 永久有效`。即使买断价格留空也会写入一条 0 元的 `lifetime` 记录，确保会员立即成为永久会员。
+- **记录表单**：周期下拉新增「永久」选项，已有会员可以新增一条永久买断记录，或把普通记录改成永久；编辑永久记录时隐藏到期日与月均 / 日均预估，改称「开通日期」，切回普通周期时两处会自动恢复。
+- **卡片与筛选**：左侧日期戳为 `∞ / 永久有效`，徽标为「永久会员」，价格显示 `¥xxx / 永久`，成本胶囊为「一次买断 / 永久有效」；不再显示到期日与自动续费标记。筛选栏新增「永久」，顶部「有效」统计包含永久会员并标注「含 N 位永久会员」，但 `summary.counts.lifetime` 单独计数。
+- **详情抽屉**：当前卡切换为永久主题，展示买断价与「永久会员 · 长期有效」说明，不显示进度条、月均 / 日均双卡、到期日或「续费」按钮；历史记录保留「一次买断 · 不计月均 / 日均」标签与编辑 / 删除操作。
+- **费用口径**：永久会员的买断价计入会员的 `total_paid` / `total_paid_cny` 与历史累计花费，但**不计入**月均成本、日均成本、顶部月开销 / 日均合计；`monthly_cost`、`daily_cost` 及对应人民币折算值均为 `0`，也不能调用续费接口（返回 400）。
+- **存储与 API**：周期值为 `lifetime`；数据库 `expiry_date` 使用最远未来哨兵 `9999-12-31` 以满足非空约束。`period=lifetime` 时以 `start_date` 为开通日期，忽略传入的到期日并强制 `auto_renew=0`；返回记录带 `is_lifetime: true`、`status: "lifetime"`、`days_left: null`。续费接口对永久记录返回「永久会员无需续费，也无法生成下一期记录」。
+- **导出**：JSON 保留 `period: "lifetime"` 与哨兵到期日；CSV 的到期日期列导出为 `永久`，状态列导出 `lifetime`。
+
+> 永久会员属于一次买断，不属于周期性订阅：不参与到期提醒、排序中的紧急程度最低，按成本排序时排在末尾。由已过期 / 有效会员转换时，历史记录全部保留，最新一条永久记录成为当前订阅；删除或改回普通周期后按最新剩余记录重新计算状态。
 
 ---
 
@@ -189,7 +207,8 @@ subtrack/
 │   ├── ui-smoke.mjs        # 可选：基础界面冒烟测试
 │   ├── ui-fx-smoke.mjs     # 可选：美元换算 / 汇率弹窗冒烟测试
 │   ├── ui-interaction-smoke.mjs # 可选：快捷键、脏表单、焦点、续费预览等交互冒烟
-│   └── ui-daterange-smoke.mjs # 可选：新增会员自定义起止时间、自动算周期界面与落库冒烟
+│   ├── ui-daterange-smoke.mjs # 可选：新增会员自定义起止时间、自动算周期界面与落库冒烟
+│   └── ui-lifetime-smoke.mjs # 可选：永久会员开关、永久态卡片/抽屉/筛选与落库冒烟
 └── test/                   # node:test 单元测试 + API 集成测试
 ```
 
@@ -237,7 +256,7 @@ npm run preview      # 先构建前端，再启动 wrangler dev
 其它常用命令：
 
 ```bash
-npm test             # 单元测试 + API 集成测试（59 个用例）
+npm test             # 单元测试 + API 集成测试（61 个用例）
 npm run build        # 只构建前端到 public/
 npm run dev          # 只启动 wrangler dev（不重新构建）
 ```
@@ -409,11 +428,11 @@ npm run deploy       # = node build.mjs && node scripts/cf.mjs deploy（复用�
 {
   "price": 85,
   "currency": "CNY",          // 新写入仅支持 CNY | USD
-  "period": "month",          // day|week|month|quarter|half_year|year|custom
+  "period": "month",          // day|week|month|quarter|half_year|year|custom|lifetime
   "period_value": 1,          // 仅 custom 时生效，范围 1–36500
   "period_unit": "month",     // day|week|month|year，仅 custom 时生效
   "start_date": "2026-12-01",
-  "expiry_date": "2026-12-31",
+  "expiry_date": "2026-12-31", // lifetime 固定为哨兵 9999-12-31
   "auto_renew": 0,
   "note": ""
 }
@@ -423,7 +442,9 @@ npm run deploy       # = node build.mjs && node scripts/cf.mjs deploy（复用�
 
 同时提供 `start_date` 与 `expiry_date`、且省略 `period` 时，服务端会自动识别周期：标准周期优先，否则归为自定义整年 / 整月 / 整周 / 天数（例如 `{ price: 90, start_date: "2027-01-01", expiry_date: "2027-02-14" }` 得到 `period: "custom"`、`period_value: 45`、`period_unit: "day"`）。显式传入的 `period` 始终优先，不会被覆盖。
 
-返回值会额外带上派生字段：`status`（active/expiring/expired）、`days_left`、`monthly_cost`、`daily_cost`，以及按当前汇率折算的 `monthly_cost_cny`、`daily_cost_cny`（美元与人民币记录有值，旧的其他币种为 `null`）。
+永久会员可直接 `{ price: 199, period: "lifetime", start_date: "2026-01-01" }`（无需 `expiry_date`）。`lifetime` 记录的 `expiry_date` 固定为 `9999-12-31`、`auto_renew` 强制为 `0`、`monthly_cost` / `daily_cost` 及人民币折算均为 `0`，返回 `is_lifetime: true`、`status: "lifetime"`、`days_left: null`；`/api/summary` 的 `counts.lifetime` 单独统计，续费接口会拒绝永久记录。
+
+返回值会额外带上派生字段：`status`（active/expiring/expired/lifetime/unknown）、`is_lifetime`、`days_left`、`monthly_cost`、`daily_cost`，以及按当前汇率折算的 `monthly_cost_cny`、`daily_cost_cny`（美元与人民币记录有值，旧的其他币种为 `null`）。
 
 `GET /api/members`、`GET /api/summary`、`GET /api/records`、`GET /api/rate` 还会返回 `fx`：
 
@@ -474,6 +495,8 @@ node scripts/ui-fx-smoke.mjs http://127.0.0.1:8787 你的口令
 node scripts/ui-interaction-smoke.mjs http://127.0.0.1:8787 你的口令
 # 新增会员自定义起止时间并自动算周期（会临时创建并在结尾删除一个测试会员）
 node scripts/ui-daterange-smoke.mjs http://127.0.0.1:8787 你的口令
+# 永久会员开关、永久态卡片/抽屉/筛选与记录表单（会临时创建并在结尾删除一个测试会员）
+node scripts/ui-lifetime-smoke.mjs http://127.0.0.1:8787 你的口令
 ```
 
 ---

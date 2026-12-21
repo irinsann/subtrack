@@ -7,10 +7,12 @@ import {
   inferStartFromExpiry,
   inferPeriodFromRange,
   MAX_CUSTOM_PERIOD_VALUE,
+  LIFETIME_EXPIRY,
   addMonths,
   addDays,
   daysBetween,
   coveredDays,
+  periodToDays,
   monthlyCost,
   dailyCost,
   expiryStatus,
@@ -191,6 +193,16 @@ test('inferPeriodFromRange：非法日期、倒序与超长零散区间抛错', 
   // 超过 100 年，且不是整年 / 整月 / 整周，无法用自定义周期表达
   assert.throws(() => inferPeriodFromRange('1900-01-01', '2026-12-30'), /无法自动计算周期/);
   assert.equal(MAX_CUSTOM_PERIOD_VALUE, 36500);
+});
+
+test('lifetime 永久周期：无到期日，不计入月均 / 日均', () => {
+  assert.equal(LIFETIME_EXPIRY, '9999-12-31');
+  assert.equal(calcExpiry('2024-01-01', 'lifetime'), LIFETIME_EXPIRY);
+  assert.deepEqual(inferPeriodFromRange('2024-01-01', LIFETIME_EXPIRY), { period: 'lifetime' });
+  assert.equal(periodToDays('lifetime'), 0);
+  assert.equal(monthlyCost(199, 'lifetime'), 0);
+  assert.equal(dailyCost(199, 'lifetime'), 0);
+  assert.throws(() => inferStartFromExpiry(LIFETIME_EXPIRY, 'lifetime'), /永久会员没有到期日/);
 });
 
 test('每个到期日的覆盖天数与周期语义一致', () => {

@@ -7,6 +7,7 @@ import {
   inferStartFromExpiry,
   inferPeriodFromRange,
   MAX_CUSTOM_PERIOD_VALUE,
+  LIFETIME_EXPIRY,
   clampStr,
   round2,
   monthlyCost,
@@ -97,7 +98,7 @@ export function normalizeRecordInput(body, { partial = false } = {}) {
   }
   if (body.period !== undefined) {
     const p = clampStr(body.period, 20) || 'month';
-    if (!['day', 'week', 'month', 'quarter', 'half_year', 'year', 'custom'].includes(p)) {
+    if (!['day', 'week', 'month', 'quarter', 'half_year', 'year', 'custom', 'lifetime'].includes(p)) {
       throw new ValidationError('未知的周期类型', 'period');
     }
     out.period = p;
@@ -135,47 +136,59 @@ export function normalizeRecordInput(body, { partial = false } = {}) {
  */
 export function resolveRecord(base, patch, { isCreate }) {
   const merged = { ...base, ...patch };
-  // 新增记录时已知结束日期、但没给开始日期：按周期倒推参考开始日
-  const hasExplicitExpiry = typeof patch.expiry_date === 'string' && isValidDate(patch.expiry_date);
-  if (isCreate && !merged.start_date && hasExplicitExpiry) {
-    merged.start_date = inferStartFromExpiry(
-      patch.expiry_date,
-      merged.period || 'month',
-      merged.period_value || 1,
-      merged.period_unit || 'month',
-    );
-  }
-  const startDate = merged.start_date;
-  if (!startDate || !isValidDate(startDate)) {
-    throw new ValidationError('开始日期格式应为 YYYY-MM-DD', 'start_date');
-  }
-  if (!isCreate && patch.expiry_date !== undefined) {
-    // 显式给了到期日就尊重用户输入
-  } else if (!patch.expiry_date) {
-    merged.expiry_date = calcExpiry(
-      startDate,
-      merged.period || 'month',
-      merged.period_value || 1,
-      merged.period_unit || 'month',
-    );
-  }
-  if (merged.expiry_date < startDate) {
-    throw new ValidationError('到期日期不能早于开始日期', 'expiry_date');
-  }
-  // 新增记录时同时给了自定义开始/结束日期、但没有指定周期：自动计算周期
-  if (isCreate && patch.period === undefined && patch.start_date !== undefined && hasExplicitExpiry) {
-    try {
-      const inferred = inferPeriodFromRange(merged.start_date, patch.expiry_date);
-      merged.period = inferred.period;
-      if (inferred.period === 'custom') {
-        merged.period_value = inferred.period_value;
-        merged.period_unit = inferred.period_unit;
-      } else {
-        merged.period_value = 1;
-        merged.period_unit = 'month';
+  if (merged.period === 'lifetime') {
+    // 永久会员：没有到期日，数据库用最远未来哨兵满足 NOT NULL；不参与自动续费
+    if (!merged.start_date || !isValidDate(merged.start_date)) {
+      throw new ValidationError('开始日期格式应为 YYYY-MM-DD', 'start_date');
+    }
+    merged.period = 'lifetime';
+    merged.period_value = 1;
+    merged.period_unit = 'month';
+    merged.expiry_date = LIFETIME_EXPIRY;
+    merged.auto_renew = 0;
+  } else {
+    // 新增记录时已知结束日期、但没给开始日期：按周期倒推参考开始日
+    const hasExplicitExpiry = typeof patch.expiry_date === 'string' && isValidDate(patch.expiry_date);
+    if (isCreate && !merged.start_date && hasExplicitExpiry) {
+      merged.start_date = inferStartFromExpiry(
+        patch.expiry_date,
+        merged.period || 'month',
+        merged.period_value || 1,
+        merged.period_unit || 'month',
+      );
+    }
+    const startDate = merged.start_date;
+    if (!startDate || !isValidDate(startDate)) {
+      throw new ValidationError('开始日期格式应为 YYYY-MM-DD', 'start_date');
+    }
+    if (!isCreate && patch.expiry_date !== undefined) {
+      // 显式给了到期日就尊重用户输入
+    } else if (!patch.expiry_date) {
+      merged.expiry_date = calcExpiry(
+        startDate,
+        merged.period || 'month',
+        merged.period_value || 1,
+        merged.period_unit || 'month',
+      );
+    }
+    if (merged.expiry_date < startDate) {
+      throw new ValidationError('到期日期不能早于开始日期', 'expiry_date');
+    }
+    // 新增记录时同时给了自定义开始/结束日期、但没有指定周期：自动计算周期
+    if (isCreate && patch.period === undefined && patch.start_date !== undefined && hasExplicitExpiry) {
+      try {
+        const inferred = inferPeriodFromRange(merged.start_date, patch.expiry_date);
+        merged.period = inferred.period;
+        if (inferred.period === 'custom') {
+          merged.period_value = inferred.period_value;
+          merged.period_unit = inferred.period_unit;
+        } else {
+          merged.period_value = 1;
+          merged.period_unit = 'month';
+        }
+      } catch (err) {
+        throw new ValidationError(err.message || '无法自动计算周期', 'expiry_date');
       }
-    } catch (err) {
-      throw new ValidationError(err.message || '无法自动计算周期', 'expiry_date');
     }
   }
   if (merged.price === undefined) merged.price = 0;
@@ -194,7 +207,8 @@ export function resolveRecord(base, patch, { isCreate }) {
  */
 export function decorateRecord(row, todayStr, fx = null) {
   if (!row) return row;
-  const status = expiryStatus(row.expiry_date, todayStr);
+  const isLifetime = row.period === 'lifetime';
+  const status = isLifetime ? 'lifetime' : expiryStatus(row.expiry_date, todayStr);
   const mc = monthlyCost(row.price, row.period, row.period_value, row.period_unit);
   const dc = dailyCost(row.price, row.period, row.period_value, row.period_unit);
   let monthlyCny = null;
@@ -211,8 +225,9 @@ export function decorateRecord(row, todayStr, fx = null) {
   }
   return {
     ...row,
+    is_lifetime: isLifetime,
     status,
-    days_left: daysLeft(row.expiry_date, todayStr),
+    days_left: isLifetime ? null : daysLeft(row.expiry_date, todayStr),
     monthly_cost: mc,
     daily_cost: dc,
     monthly_cost_cny: monthlyCny,

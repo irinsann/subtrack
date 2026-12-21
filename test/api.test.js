@@ -338,6 +338,92 @@ test('同时给出自定义开始/结束日期且省略 period 时自动计算�
   assert.equal((await call(`/api/members/${member.id}`, { method: 'DELETE' })).status, 200);
 });
 
+test('永久会员：lifetime 记录无到期日、不计入月均 / 日均，也不能续费', async () => {
+  const beforeSummary = (await jsonOf(await call('/api/summary'))).summary;
+  const created = await call('/api/members', {
+    method: 'POST',
+    body: {
+      name: '永久会员测试会员',
+      record: { price: 199, currency: 'CNY', period: 'lifetime', start_date: '2026-01-01' },
+    },
+  });
+  assert.equal(created.status, 201);
+  const { member } = await jsonOf(created);
+
+  const members = await jsonOf(await call('/api/members'));
+  const m = members.members.find((x) => x.id === member.id);
+  assert.equal(m.status, 'lifetime');
+  assert.equal(m.expiry_date, '9999-12-31');
+  assert.equal(m.days_left, null);
+  assert.equal(m.current.period, 'lifetime');
+  assert.equal(m.current.is_lifetime, true);
+  assert.equal(m.current.expiry_date, '9999-12-31');
+  assert.equal(m.current.days_left, null);
+  assert.equal(m.current.monthly_cost, 0);
+  assert.equal(m.current.daily_cost, 0);
+  assert.equal(m.current.monthly_cost_cny, 0);
+  assert.equal(m.current.daily_cost_cny, 0);
+  assert.equal(m.total_paid, 199);
+  assert.equal(m.total_paid_cny, 199);
+  assert.equal(members.summary.counts.lifetime, beforeSummary.counts.lifetime + 1);
+  assert.equal(members.summary.monthly.total_cny, beforeSummary.monthly.total_cny);
+  assert.equal(members.summary.daily.total_cny, beforeSummary.daily.total_cny);
+
+  const renew = await call(`/api/records/${m.current.id}/renew`, { method: 'POST', body: { price: 199 } });
+  assert.equal(renew.status, 400);
+  assert.match((await jsonOf(renew)).error, /永久会员无需续费/);
+
+  // PATCH 调整永久记录价格仍保持 lifetime（哨兵到期日不被改回）
+  const patched = await call(`/api/records/${m.current.id}`, {
+    method: 'PATCH',
+    body: { price: 188, expiry_date: '2027-01-01' },
+  });
+  assert.equal(patched.status, 200);
+  const patchedRecord = (await jsonOf(patched)).record;
+  assert.equal(patchedRecord.period, 'lifetime');
+  assert.equal(patchedRecord.price, 188);
+  assert.equal(patchedRecord.expiry_date, '9999-12-31');
+  assert.equal(patchedRecord.status, 'lifetime');
+  assert.equal(patchedRecord.monthly_cost, 0);
+
+  // 普通记录可以改成永久会员，也可以再改回普通周期
+  const second = await call('/api/members', {
+    method: 'POST',
+    body: {
+      name: '转永久测试会员',
+      record: { price: 50, currency: 'CNY', period: 'month', start_date: '2027-01-01' },
+    },
+  });
+  assert.equal(second.status, 201);
+  const secondMember = (await jsonOf(second)).member;
+  const secondRecords = await jsonOf(await call(`/api/records?member_id=${secondMember.id}`));
+  const recId = secondRecords.records[0].id;
+  const toLifetime = await call(`/api/records/${recId}`, {
+    method: 'PATCH',
+    body: { period: 'lifetime', start_date: '2026-06-01' },
+  });
+  assert.equal(toLifetime.status, 200);
+  const life = (await jsonOf(toLifetime)).record;
+  assert.equal(life.period, 'lifetime');
+  assert.equal(life.status, 'lifetime');
+  assert.equal(life.expiry_date, '9999-12-31');
+  assert.equal(life.days_left, null);
+  assert.equal(life.daily_cost, 0);
+
+  const backToMonth = await call(`/api/records/${recId}`, {
+    method: 'PATCH',
+    body: { period: 'month', start_date: '2027-01-01' },
+  });
+  assert.equal(backToMonth.status, 200);
+  const normal = (await jsonOf(backToMonth)).record;
+  assert.equal(normal.period, 'month');
+  assert.equal(normal.expiry_date, '2027-01-31');
+  assert.notEqual(normal.status, 'lifetime');
+
+  assert.equal((await call(`/api/members/${member.id}`, { method: 'DELETE' })).status, 200);
+  assert.equal((await call(`/api/members/${secondMember.id}`, { method: 'DELETE' })).status, 200);
+});
+
 test('退出登录后 Cookie 失效', async () => {
   const res = await call('/api/logout', { method: 'POST' });
   assert.equal(res.status, 200);

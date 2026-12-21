@@ -3931,6 +3931,219 @@ body {
   color: var(--danger);
 }
 
+/* ---------- 永久会员：开关、永久态卡片 / 抽屉 / 历史记录 ---------- */
+
+.lifetime-toggle {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 11px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface-2);
+  cursor: pointer;
+  transition: border-color 0.15s, background-color 0.15s;
+}
+
+.lifetime-toggle:hover {
+  border-color: var(--line-strong);
+}
+
+.lifetime-toggle:has(input:checked) {
+  border-color: color-mix(in srgb, var(--brand-600) 35%, var(--line));
+  background: var(--brand-tint);
+}
+
+.lifetime-toggle input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.lifetime-switch {
+  position: relative;
+  flex: none;
+  width: 34px;
+  height: 20px;
+  border-radius: 999px;
+  background: var(--line-strong);
+  transition: background-color 0.16s;
+}
+
+.lifetime-switch::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--surface);
+  box-shadow: var(--shadow-xs);
+  transition: transform 0.16s;
+}
+
+.lifetime-toggle input:checked + .lifetime-switch {
+  background: var(--brand-600);
+}
+
+.lifetime-toggle input:checked + .lifetime-switch::after {
+  transform: translateX(14px);
+}
+
+.lifetime-toggle input:focus-visible + .lifetime-switch {
+  box-shadow: var(--ring);
+}
+
+.lifetime-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.lifetime-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--text);
+  font-family: var(--font-ui);
+  font-size: 12.5px;
+  font-weight: 750;
+  line-height: 1.35;
+}
+
+.lifetime-title svg {
+  width: 14px;
+  height: 14px;
+  color: var(--brand-600);
+}
+
+.lifetime-desc {
+  color: var(--text-3);
+  font-family: var(--font-ui);
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.lifetime-toggle:has(input:checked) .lifetime-desc {
+  color: var(--text-2);
+}
+
+.date-forecast.is-lifetime {
+  border-color: color-mix(in srgb, var(--brand-600) 34%, var(--line));
+  background: var(--brand-tint);
+}
+
+.date-forecast.is-lifetime .forecast-text {
+  color: var(--brand-600);
+  font-weight: 650;
+}
+
+.date-forecast.is-lifetime .forecast-left {
+  border-color: transparent;
+  background: var(--surface);
+  color: var(--brand-600);
+}
+
+.field select:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.day-stamp.is-lifetime {
+  background: var(--brand-tint);
+  border-color: color-mix(in srgb, var(--brand-600) 24%, transparent);
+  color: var(--brand-600);
+}
+
+.day-stamp.is-lifetime .day-stamp-num {
+  font-size: 30px;
+  line-height: 0.95;
+}
+
+.member-card.is-lifetime {
+  --card-accent: var(--brand-600);
+}
+
+.current-card.is-lifetime {
+  --current-accent: var(--brand-600);
+}
+
+.badge-lifetime {
+  border-color: color-mix(in srgb, var(--brand-600) 20%, transparent);
+  background: var(--brand-tint);
+  color: var(--brand-600);
+}
+
+.cost-pill.is-lifetime {
+  padding: 1px 7px;
+  border-radius: 5px;
+  background: var(--brand-tint);
+  color: var(--brand-600);
+  font-weight: 650;
+}
+
+.cost-pill.is-lifetime b {
+  color: var(--brand-600);
+  font-weight: 750;
+}
+
+.lifetime-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 9px 11px;
+  border: 1px solid color-mix(in srgb, var(--brand-600) 22%, var(--line));
+  border-radius: 10px;
+  background: var(--brand-tint);
+  color: var(--brand-600);
+  font-family: var(--font-ui);
+}
+
+.lifetime-banner > svg {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin-top: 1px;
+}
+
+.lifetime-banner strong {
+  display: block;
+  color: var(--brand-600);
+  font-size: 12px;
+  font-weight: 750;
+  line-height: 1.4;
+  margin-bottom: 2px;
+}
+
+.lifetime-banner span {
+  display: block;
+  color: var(--text-2);
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.55;
+}
+
+.lifetime-range,
+.lifetime-range .arrow {
+  color: var(--brand-600);
+}
+
+.tl-cost.is-lifetime {
+  background: var(--brand-tint);
+  color: var(--brand-600);
+  font-weight: 650;
+}
+
+.tl-cost.is-lifetime b {
+  color: var(--brand-600);
+  font-weight: 750;
+}
+
 /* ---------- 交互细节：快捷键、错误聚焦、空状态行动、抽屉焦点 ---------- */
 
 .searchbox input {

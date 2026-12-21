@@ -20,6 +20,7 @@ const PERIOD_LABELS = {
   quarter: '按季',
   half_year: '半年',
   year: '按年',
+  lifetime: '永久',
   custom: '自定义',
 };
 const UNIT_LABELS = { day: '天', week: '周', month: '个月', year: '年' };
@@ -35,8 +36,15 @@ const FX_SOURCE_TEXT = {
   env: '环境变量固定值',
   default: '内置默认参考值',
 };
-const STATUS_LABELS = { active: '有效', expiring: '即将到期', expired: '已过期', none: '未记录', unknown: '未知' };
-const STATUS_ORDER = { expired: 0, expiring: 1, active: 2, unknown: 3, none: 4 };
+const STATUS_LABELS = {
+  active: '有效',
+  expiring: '即将到期',
+  expired: '已过期',
+  lifetime: '永久会员',
+  none: '未记录',
+  unknown: '未知',
+};
+const STATUS_ORDER = { expired: 0, expiring: 1, active: 2, lifetime: 3, unknown: 4, none: 5 };
 
 const state = {
   authed: false,
@@ -406,11 +414,13 @@ function renderOverview() {
   const hasLegacy = state.members.some(
     (m) => m.current && !SUPPORTED_CURRENCIES.includes(m.current.currency),
   );
-  const detailText = hasUsd
+  const hasLifetime = state.members.some((m) => m.status === 'lifetime');
+  const baseDetail = hasUsd
     ? `其中美元 ${money(mon.usd_original, 'USD', true)} 折合人民币 ${money(mon.usd_converted_cny, 'CNY', true)}，人民币记录 ${money(mon.cny, 'CNY', true)}`
     : hasLegacy
       ? '仅折算人民币与美元记录，其它币种未计入合计'
       : '全部为人民币记录，按各记录的月均成本汇总';
+  const detailText = baseDetail + (hasLifetime ? '；永久会员买断价不计入月均 / 日均' : '');
   const fxClass = fx ? (fx.stale ? 'is-stale' : fx.mode === 'manual' ? 'is-manual' : 'is-auto') : '';
   const fxTitle = fx
     ? fx.stale
@@ -458,8 +468,8 @@ function renderOverview() {
         </div>
         <div class="stat is-ok">
           <div class="stat-top">${icon('check')}<span>有效</span></div>
-          <div class="stat-value">${c.active ?? 0}</div>
-          <div class="stat-sub">未临近到期</div>
+          <div class="stat-value">${(c.active ?? 0) + (c.lifetime ?? 0)}</div>
+          <div class="stat-sub">${c.lifetime ? `含 ${c.lifetime} 位永久会员` : '未临近到期'}</div>
         </div>
         <div class="stat is-warn">
           <div class="stat-top">${icon('clock')}<span>7 天内到期</span></div>
@@ -479,6 +489,7 @@ function renderOverview() {
 const STATUS_TABS = [
   ['all', '全部'],
   ['active', '有效'],
+  ['lifetime', '永久'],
   ['expiring', '即将到期'],
   ['expired', '已过期'],
   ['none', '未记录'],
@@ -497,6 +508,9 @@ function renderChips() {
 /** 会员行左侧的「到期刻度」：把剩余或已过天数做成一张醒目的日期戳 */
 function dayStampMarkup(m) {
   const c = m.current;
+  if (m.status === 'lifetime') {
+    return `<div class="day-stamp is-lifetime" aria-hidden="true"><span class="day-stamp-num">∞</span><span class="day-stamp-label">永久有效</span></div>`;
+  }
   if (!c) {
     return `<div class="day-stamp is-none" aria-hidden="true"><span class="day-stamp-num">—</span><span class="day-stamp-label">暂无记录</span></div>`;
   }
@@ -552,25 +566,28 @@ function renderList() {
   root.innerHTML = list
     .map((m) => {
       const c = m.current;
+      const isLifetime = m.status === 'lifetime' || c?.period === 'lifetime';
       const metaItems = [];
       if (m.platform) metaItems.push(`<span class="card-meta-item is-platform">${esc(m.platform)}</span>`);
       if (m.category) metaItems.push(`<span class="card-meta-item is-category">${esc(m.category)}</span>`);
       if (m.owner) metaItems.push(`<span class="card-meta-item is-owner">${icon('user')}${esc(m.owner)}</span>`);
-      if (m.auto_renew) metaItems.push(`<span class="tag">${icon('renew')}自动续费</span>`);
-      if (c) {
+      if (m.auto_renew && !isLifetime) metaItems.push(`<span class="tag">${icon('renew')}自动续费</span>`);
+      if (c && !isLifetime) {
         metaItems.push(
           `<span class="card-meta-item is-expiry">${icon('calendar')}到期 <b>${fmtDateCN(c.expiry_date)}</b></span>`,
         );
       }
-      const cv = c ? costView(c) : null;
-      const costMarkup = cv
+      const cv = c && !isLifetime ? costView(c) : null;
+      const costMarkup = isLifetime
+        ? `<span class="cost-pill is-lifetime"><span>一次买断</span><b>永久有效</b></span>`
+        : cv
         ? `<span class="cost-pill${cv.converted ? ' is-converted' : ''}"><span>月均</span><b>${esc(cv.monthly)}</b></span>
            <span class="cost-pill is-daily${cv.converted ? ' is-converted' : ''}"><span>日均</span><b>${esc(cv.daily)}</b></span>`
         : '<span class="cost-empty">暂无记录</span>';
 
       return `
       <article class="member-card is-${m.status}" data-id="${esc(m.id)}" tabindex="0" role="button"
-               aria-label="查看 ${esc(m.name)} 详情${c ? `，${esc(daysText(m.days_left))}` : ''}">
+               aria-label="查看 ${esc(m.name)} 详情${c ? `，${esc(isLifetime ? '永久有效' : daysText(m.days_left))}` : ''}">
         ${dayStampMarkup(m)}
         <div class="card-main">
           <div class="card-title">
@@ -792,7 +809,8 @@ function progressOf(r) {
 }
 
 function recordItem(r, member) {
-  const cv = costView(r);
+  const isLifetime = r.period === 'lifetime' || r.status === 'lifetime';
+  const cv = isLifetime ? null : costView(r);
   return `
     <div class="tl-item">
       <div class="tl-top">
@@ -800,12 +818,19 @@ function recordItem(r, member) {
         ${statusBadge(r.status)}
       </div>
       <div class="tl-meta">
-        <span>${fmtDateCN(r.start_date)} → ${fmtDateCN(r.expiry_date)}</span>
-        <span>${esc(daysText(r.days_left))}</span>
+        ${
+          isLifetime
+            ? `<span>${fmtDateCN(r.start_date)} 开通</span><span>永久有效</span>`
+            : `<span>${fmtDateCN(r.start_date)} → ${fmtDateCN(r.expiry_date)}</span><span>${esc(daysText(r.days_left))}</span>`
+        }
       </div>
       <div class="tl-costs">
-        <span class="tl-cost"><span>月均</span><b>${esc(cv.monthly)}</b></span>
-        <span class="tl-cost is-daily"><span>日均</span><b>${esc(cv.daily)}</b></span>
+        ${
+          isLifetime
+            ? `<span class="tl-cost is-lifetime"><span>一次买断</span><b>永久有效 · 不计月均 / 日均</b></span>`
+            : `<span class="tl-cost"><span>月均</span><b>${esc(cv.monthly)}</b></span>
+               <span class="tl-cost is-daily"><span>日均</span><b>${esc(cv.daily)}</b></span>`
+        }
       </div>
       ${r.note ? `<div class="tl-note">${esc(r.note)}</div>` : ''}
       <div class="tl-actions">
@@ -830,7 +855,8 @@ function renderDrawer(id) {
 
   const c = m.current;
   const records = (m.records || []).slice().reverse();
-  const needsRenewal = Boolean(c && (m.status === 'expired' || m.status === 'expiring'));
+  const isLifetime = m.status === 'lifetime' || c?.period === 'lifetime';
+  const needsRenewal = Boolean(c && !isLifetime && (m.status === 'expired' || m.status === 'expiring'));
   const totalLabel =
     m.total_paid_cny !== null && m.total_paid_cny !== undefined
       ? `，累计折合 ${money(m.total_paid_cny, 'CNY', true)}`
@@ -838,6 +864,29 @@ function renderDrawer(id) {
 
   const currentBlock = c
     ? (() => {
+        if (isLifetime) {
+          return `
+          <div class="current-card is-lifetime">
+            <div class="current-top">
+              <div class="current-price">${esc(money(c.price, c.currency))} <small>/ 永久</small></div>
+              ${statusBadge('lifetime')}
+            </div>
+            <div class="lifetime-banner">
+              ${icon('spark')}
+              <div>
+                <strong>永久会员 · 长期有效</strong>
+                <span>一次买断，无到期日；买断价计入累计花费，不计入月均 / 日均成本。</span>
+              </div>
+            </div>
+            <div class="current-range lifetime-range">
+              ${icon('calendar')}
+              <span>开通于 ${fmtDateCN(c.start_date)}</span>
+              <span class="arrow">→</span>
+              <span><b>永久有效</b></span>
+            </div>
+            ${c.note ? `<div class="tl-note">${esc(c.note)}</div>` : ''}
+          </div>`;
+        }
         const pct = progressOf(c);
         const cv = costView(c);
         const isConverted = cv.converted;
@@ -903,7 +952,7 @@ function renderDrawer(id) {
   $('#drawer-body').innerHTML = `
     <div class="drawer-actions">
       <button class="btn${needsRenewal ? '' : ' btn-primary'} btn-sm" data-act="add-record">${icon('plus')}新增价格记录</button>
-      ${c ? `<button class="btn${needsRenewal ? ' btn-primary' : ''} btn-sm" data-act="renew" data-record="${esc(c.id)}">${icon('renew')}${needsRenewal ? '立即续费' : '续费一期'}</button>` : ''}
+      ${c && !isLifetime ? `<button class="btn${needsRenewal ? ' btn-primary' : ''} btn-sm" data-act="renew" data-record="${esc(c.id)}">${icon('renew')}${needsRenewal ? '立即续费' : '续费一期'}</button>` : ''}
       <button class="btn btn-sm" data-act="edit-member">${icon('edit')}编辑</button>
       <button class="btn btn-sm btn-danger" data-act="delete-member">${icon('trash')}删除</button>
     </div>
@@ -911,7 +960,7 @@ function renderDrawer(id) {
     <div class="section">
       <div class="section-head">
         <span class="section-title">当前订阅</span>
-        ${m.auto_renew ? '<span class="tag">自动续费中</span>' : ''}
+        ${m.auto_renew && !isLifetime ? '<span class="tag">自动续费中</span>' : ''}
       </div>
       ${currentBlock}
     </div>
@@ -1077,9 +1126,9 @@ function showFormError(form, errEl, err) {
   }
 }
 
-function periodOptions(selected, { allowCustom = true } = {}) {
+function periodOptions(selected, { allowCustom = true, allowLifetime = false } = {}) {
   return Object.entries(PERIOD_LABELS)
-    .filter(([k]) => allowCustom || k !== 'custom')
+    .filter(([k]) => (allowCustom || k !== 'custom') && (allowLifetime || k !== 'lifetime'))
     .map(([k, v]) => `<option value="${k}" ${k === selected ? 'selected' : ''}>${v}</option>`)
     .join('');
 }
@@ -1137,6 +1186,11 @@ function bindCostEstimate(form, { priceName = 'price', currencyName = 'currency'
       return;
     }
     const period = periodEl.value;
+    if (period === 'lifetime') {
+      // 永久会员为一次买断，不折算月均 / 日均
+      panel.classList.add('hidden');
+      return;
+    }
     const periodValue = valueEl && valueEl.value !== '' ? Number(valueEl.value) || 1 : 1;
     const periodUnit = unitEl ? unitEl.value : 'month';
     let monthly;
@@ -1349,19 +1403,40 @@ function openFxModal() {
 function bindFirstRecordControls(form) {
   const startInput = form.elements.namedItem('r_start');
   const endInput = form.elements.namedItem('r_end');
+  const lifetimeInput = form.querySelector('[data-role=r_lifetime]');
+  const endField = form.querySelector('[data-role=r_end_field]');
+  const startLabel = form.querySelector('[data-role=r_start_label]');
+  const priceLabel = form.querySelector('[data-role=r_price_label]');
+  const autoRenewEl = form.elements.namedItem('auto_renew');
   const forecast = form.querySelector('[data-role=r_forecast]');
   const forecastText = form.querySelector('[data-role=r_forecast_text]');
   const forecastLeft = form.querySelector('[data-role=r_forecast_left]');
-  if (!startInput || !endInput || !forecast || !forecastText || !forecastLeft) {
-    return { getInferred: () => inferPeriodFromRange(startInput?.value, endInput?.value) };
+  if (!startInput || !endInput || !lifetimeInput || !endField || !startLabel || !priceLabel || !forecast || !forecastText || !forecastLeft) {
+    return {
+      getInferred: () => inferPeriodFromRange(startInput?.value, endInput?.value),
+      isLifetime: () => false,
+    };
   }
 
   function updateForecast() {
-    forecast.classList.remove('is-ok', 'is-warn', 'is-danger', 'is-bad');
+    forecast.classList.remove('is-ok', 'is-warn', 'is-danger', 'is-bad', 'is-lifetime');
     const start = startInput.value;
     const end = endInput.value;
+    const lifetime = lifetimeInput.checked;
+    startLabel.textContent = lifetime ? '开通时间' : '服务开始时间';
+    priceLabel.textContent = lifetime ? '买断价格（可留空）' : '价格';
+    endField.classList.toggle('hidden', lifetime);
+    if (autoRenewEl) autoRenewEl.disabled = lifetime;
     try {
-      if (!isValidDate(start)) throw new Error('请选择合法的服务开始时间');
+      if (!isValidDate(start)) {
+        throw new Error(lifetime ? '请选择合法的开通时间' : '请选择合法的服务开始时间');
+      }
+      if (lifetime) {
+        forecastText.textContent = `永久会员 · 自 ${start} 起长期有效，无到期日`;
+        forecastLeft.textContent = '永久有效';
+        forecast.classList.add('is-lifetime');
+        return;
+      }
       if (!isValidDate(end)) throw new Error('请选择合法的服务结束时间');
       if (end < start) throw new Error('结束时间不能早于开始时间');
       const inferred = inferPeriodFromRange(start, end);
@@ -1392,8 +1467,12 @@ function bindFirstRecordControls(form) {
 
   startInput.addEventListener('input', updateForecast);
   endInput.addEventListener('input', updateForecast);
+  lifetimeInput.addEventListener('change', updateForecast);
   updateForecast();
-  return { getInferred: () => inferPeriodFromRange(startInput.value, endInput.value) };
+  return {
+    getInferred: () => inferPeriodFromRange(startInput.value, endInput.value),
+    isLifetime: () => lifetimeInput.checked,
+  };
 }
 
 function openMemberForm(member = null) {
@@ -1437,9 +1516,17 @@ function openMemberForm(member = null) {
                <span class="section-title">首条价格记录</span>
                <span class="section-note">可选</span>
              </div>
+             <label class="lifetime-toggle">
+               <input type="checkbox" name="r_lifetime" data-role="r_lifetime" />
+               <span class="lifetime-switch" aria-hidden="true"></span>
+               <span class="lifetime-copy">
+                 <span class="lifetime-title">${icon('spark')}永久会员</span>
+                 <span class="lifetime-desc">一次买断，无到期日，不计入月均 / 日均</span>
+               </span>
+             </label>
              <div class="form-grid">
                <label class="field">
-                  <span class="field-label">价格</span>
+                  <span class="field-label" data-role="r_price_label">价格</span>
                   <input name="r_price" type="number" min="0" step="0.01" placeholder="0.00" />
                   <span class="form-hint fx-hint hidden" data-role="r_fxhint"></span>
                 </label>
@@ -1448,10 +1535,10 @@ function openMemberForm(member = null) {
                  <select name="r_currency">${currencyOptions('CNY')}</select>
                </label>
                <label class="field">
-                 <span class="field-label">服务开始时间</span>
+                 <span class="field-label" data-role="r_start_label">服务开始时间</span>
                  <input name="r_start" type="date" value="${todayISO()}" />
                </label>
-               <label class="field">
+               <label class="field" data-role="r_end_field">
                  <span class="field-label">服务结束时间（到期日）</span>
                  <input name="r_end" type="date" value="${calcExpiry(todayISO(), 'month')}" />
                </label>
@@ -1495,15 +1582,31 @@ function openMemberForm(member = null) {
     };
     if (!isEdit && firstRecord) {
       const priceRaw = String(fd.get('r_price') ?? '').trim();
-      // 首条记录可选：填了价格才创建记录；只建会员时可留空
-      if (priceRaw !== '') {
+      const currency = fd.get('r_currency');
+      const startDate = String(fd.get('r_start') || '');
+      if (firstRecord.isLifetime()) {
+        // 永久会员：始终写入一条 lifetime 记录；价格留空按 0 元买断记录，状态仍是永久有效
+        if (!isValidDate(startDate)) {
+          showFormError(e.target, errEl, { message: '请选择合法的开通时间', field: 'r_start' });
+          return;
+        }
+        let price = 0;
+        if (priceRaw !== '') {
+          price = Number(priceRaw);
+          if (!Number.isFinite(price) || price < 0) {
+            showFormError(e.target, errEl, { message: '买断价格必须是非负数字', field: 'r_price' });
+            return;
+          }
+        }
+        payload.auto_renew = false;
+        payload.record = { price, currency, period: 'lifetime', start_date: startDate };
+      } else if (priceRaw !== '') {
+        // 非永久：首条记录仍可选，填了价格才创建记录
         const price = Number(priceRaw);
         if (!Number.isFinite(price) || price < 0) {
           showFormError(e.target, errEl, { message: '价格必须是非负数字', field: 'r_price' });
           return;
         }
-        const currency = fd.get('r_currency');
-        const startDate = String(fd.get('r_start') || '');
         const expiryDate = String(fd.get('r_end') || '');
         if (!isValidDate(startDate)) {
           showFormError(e.target, errEl, { message: '请选择合法的服务开始时间', field: 'r_start' });
@@ -1582,10 +1685,10 @@ function openRecordForm(member, record = null) {
         </label>
         <label class="field">
           <span class="field-label">周期</span>
-          <select name="period">${periodOptions(record?.period || 'month')}</select>
+          <select name="period">${periodOptions(record?.period || 'month', { allowLifetime: true })}</select>
         </label>
         <label class="field">
-          <span class="field-label">开始日期 *</span>
+          <span class="field-label" data-role="record-start-label">开始日期 *</span>
           <input name="start_date" type="date" required value="${record?.start_date || todayISO()}" />
         </label>
         <label class="field span-2" data-role="custom" style="display:none">
@@ -1602,9 +1705,9 @@ function openRecordForm(member, record = null) {
             </select>
           </div>
         </label>
-        <label class="field span-2">
+        <label class="field span-2" data-role="record-expiry-field">
           <span class="field-label">到期日期</span>
-          <input name="expiry_date" type="date" value="${record?.expiry_date || ''}" />
+          <input name="expiry_date" type="date" value="${record?.period === 'lifetime' ? '' : record?.expiry_date || ''}" />
           <span class="form-hint" data-role="preview">留空则按「开始日期 + 周期」自动推算（到期日当天仍可用）</span>
         </label>
         <label class="field span-2">
@@ -1636,9 +1739,18 @@ function openRecordForm(member, record = null) {
   const customBox = form.querySelector('[data-role=custom]');
   const preview = form.querySelector('[data-role=preview]');
   const expiryInput = form.querySelector('[name=expiry_date]');
+  const expiryField = form.querySelector('[data-role=record-expiry-field]');
+  const startLabel = form.querySelector('[data-role=record-start-label]');
+  let wasLifetime = form.period.value === 'lifetime';
+  let expiryBeforeLifetime = '';
 
   function updatePreview() {
     preview.className = 'form-hint';
+    if (form.period.value === 'lifetime') {
+      preview.textContent = '永久有效，无到期日；一次买断不计入月均 / 日均';
+      preview.classList.add('is-ok');
+      return;
+    }
     if (expiryInput.value) {
       preview.textContent = '已手动指定到期日期，将按此日期保存';
       return;
@@ -1659,7 +1771,15 @@ function openRecordForm(member, record = null) {
   }
 
   const syncCustom = () => {
+    const lifetime = form.period.value === 'lifetime';
     customBox.style.display = form.period.value === 'custom' ? '' : 'none';
+    expiryField.classList.toggle('hidden', lifetime);
+    expiryInput.disabled = lifetime;
+    if (lifetime && !wasLifetime) expiryBeforeLifetime = expiryInput.value;
+    if (lifetime) expiryInput.value = '';
+    if (!lifetime && wasLifetime) expiryInput.value = expiryBeforeLifetime;
+    wasLifetime = lifetime;
+    startLabel.textContent = lifetime ? '开通日期 *' : '开始日期 *';
     updatePreview();
   };
   form.period.addEventListener('change', syncCustom);

@@ -25,8 +25,6 @@ import {
   calcExpiry,
   isValidDate,
   fmtDate,
-  expiryStatus,
-  daysLeft,
   monthlyCost,
   dailyCost,
   addDays,
@@ -157,11 +155,11 @@ function buildMemberView(members, records, today, fx = null) {
       total_paid_cny: totalPaidConvertible ? round2(totalPaidCny) : null,
       status: latest ? latest.status : 'none',
       expiry_date: latest ? latest.expiry_date : null,
-      days_left: latest ? daysLeft(latest.expiry_date, today) : null,
+      days_left: latest ? latest.days_left : null,
     });
   }
   out.sort((a, b) => {
-    const order = { expired: 0, expiring: 1, active: 2, unknown: 3, none: 4 };
+    const order = { expired: 0, expiring: 1, active: 2, lifetime: 3, unknown: 4, none: 5 };
     const oa = order[a.status] ?? 9;
     const ob = order[b.status] ?? 9;
     if (oa !== ob) return oa - ob;
@@ -171,7 +169,7 @@ function buildMemberView(members, records, today, fx = null) {
 }
 
 function buildSummary(membersView, today, fx) {
-  const counts = { total: membersView.length, active: 0, expiring: 0, expired: 0, none: 0 };
+  const counts = { total: membersView.length, active: 0, expiring: 0, expired: 0, lifetime: 0, none: 0 };
   const byCurrency = {};
   let cny = 0;
   let usd = 0;
@@ -183,6 +181,7 @@ function buildSummary(membersView, today, fx) {
     if (m.status === 'active') counts.active++;
     else if (m.status === 'expiring') counts.expiring++;
     else if (m.status === 'expired') counts.expired++;
+    else if (m.status === 'lifetime') counts.lifetime++;
     else counts.none++;
     if (m.current) {
       const c = m.current;
@@ -436,9 +435,9 @@ async function handleApi(request, env, url) {
             r.currency,
             r.period,
             r.start_date,
-            r.expiry_date,
+            r.period === 'lifetime' ? '永久' : r.expiry_date,
             r.auto_renew ? '是' : '否',
-            expiryStatus(r.expiry_date, today),
+            dec.status,
             dec.monthly_cost,
             dec.monthly_cost_cny === null ? '' : dec.monthly_cost_cny,
             dec.daily_cost_cny === null ? '' : dec.daily_cost_cny,
@@ -527,6 +526,7 @@ async function handleApi(request, env, url) {
     const id = m[1];
     const prev = await store.getRecord(id);
     if (!prev) return bad('记录不存在', 404);
+    if (prev.period === 'lifetime') return bad('永久会员无需续费，也无法生成下一期记录', 400);
     const body = await readJson(request);
     // 续费：新周期从原到期日的下一天开始
     const startDate = body.start_date && isValidDate(body.start_date) ? body.start_date : addDays(prev.expiry_date, 1);
