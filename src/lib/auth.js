@@ -1,19 +1,11 @@
-// 鉴权：单用户口令 + 签名 Cookie。
-// 不引入数据库会话表，也没有第三方依赖，全部基于 Web Crypto。
-//
-// 说明：
-// - Cookie 内容为 base64url(payload).base64url(HMAC-SHA256(payload))。
-// - payload 里带签发时间，超过 TTL 自动失效，前端会跳回登录页。
-// - 口令用常量时间比较，避免时序侧信道。
+// 鉴权：Cloudflare Access (Zero Trust) RS256 JWT 纵深验签。
+// 生产环境由 Cloudflare Access 在边缘拦截未登录请求，Worker 内使用原生 Web Crypto
+// 再次校验 Cf-Access-Jwt-Assertion / CF_Authorization 的签名、签发域 (iss)、受众 (aud) 与有效期。
 
-const COOKIE_NAME = 'subtrack_session';
-const TTL_SECONDS = 60 * 60 * 24 * 30; // 30 天
+const JWKS_TTL_MS = 15 * 60 * 1000;
+const jwksCache = new Map(); // teamDomain -> { keys: Map<kid, CryptoKey>, fetchedAt: number }
 
-function b64urlEncode(bytes) {
-  let bin = '';
-  for (const b of new Uint8Array(bytes)) bin += String.fromCharCode(b);
-  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-}
+export const ACCESS_LOGOUT_PATH = '/cdn-cgi/access/logout';
 
 function b64urlDecode(str) {
   const pad = str.length % 4 === 0 ? '' : '='.repeat(4 - (str.length % 4));
@@ -24,51 +16,23 @@ function b64urlDecode(str) {
   return out;
 }
 
-const enc = new TextEncoder();
-
-async function getKey(secret) {
-  return crypto.subtle.importKey('raw', enc.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, [
-    'sign',
-    'verify',
-  ]);
+function decodeJwtPart(b64url) {
+  return JSON.parse(new TextDecoder().decode(b64urlDecode(b64url)));
 }
 
-async function sign(secret, payloadB64) {
-  const key = await getKey(secret);
-  const sig = await crypto.subtle.sign('HMAC', key, enc.encode(payloadB64));
-  return b64urlEncode(sig);
+export function normalizeTeamDomain(raw) {
+  return String(raw ?? '')
+    .trim()
+    .replace(/^https?:\/\//i, '')
+    .replace(/\/+$/, '')
+    .toLowerCase();
 }
 
-/** 常量时间字符串比较（长度不同直接返回 false，长度信息本身不敏感） */
-export function timingSafeEqual(a, b) {
-  const sa = String(a ?? '');
-  const sb = String(b ?? '');
-  if (sa.length !== sb.length) return false;
-  let diff = 0;
-  for (let i = 0; i < sa.length; i++) diff |= sa.charCodeAt(i) ^ sb.charCodeAt(i);
-  return diff === 0;
-}
-
-export async function createSessionToken(secret, ttlSeconds = TTL_SECONDS) {
-  const payload = { iat: Math.floor(Date.now() / 1000), exp: Math.floor(Date.now() / 1000) + ttlSeconds };
-  const payloadB64 = b64urlEncode(enc.encode(JSON.stringify(payload)));
-  const sig = await sign(secret, payloadB64);
-  return `${payloadB64}.${sig}`;
-}
-
-export async function verifySessionToken(secret, token) {
-  if (typeof token !== 'string' || !token.includes('.')) return null;
-  const [payloadB64, sig] = token.split('.');
-  if (!payloadB64 || !sig) return null;
-  const expected = await sign(secret, payloadB64);
-  if (!timingSafeEqual(expected, sig)) return null;
-  try {
-    const payload = JSON.parse(new TextDecoder().decode(b64urlDecode(payloadB64)));
-    if (typeof payload.exp !== 'number' || payload.exp * 1000 < Date.now()) return null;
-    return payload;
-  } catch {
-    return null;
-  }
+export function parseAllowedEmails(raw) {
+  return String(raw ?? '')
+    .split(/[,;\s]+/)
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean);
 }
 
 export function parseCookies(header) {
@@ -84,28 +48,182 @@ export function parseCookies(header) {
   return out;
 }
 
-export function sessionCookieHeader(token, { secure = true, maxAge = TTL_SECONDS } = {}) {
-  const parts = [
-    `${COOKIE_NAME}=${token}`,
-    'Path=/',
-    'HttpOnly',
-    'SameSite=Lax',
-    `Max-Age=${maxAge}`,
-  ];
-  if (secure) parts.push('Secure');
-  return parts.join('; ');
+export function isLocalRequest(request, env) {
+  if (env?.LOCAL_DEV === '1') return true;
+  if (!request) return false;
+  try {
+    const { hostname } = new URL(request.url);
+    return hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '[::1]';
+  } catch {
+    return false;
+  }
 }
 
-export function clearSessionCookieHeader({ secure = true } = {}) {
-  return sessionCookieHeader('', { secure, maxAge: 0 });
+export function isDevBypassEnabled(request, env) {
+  const flag = String(env?.DEV_BYPASS_AUTH ?? '').toLowerCase();
+  if (flag !== '1' && flag !== 'true') return false;
+  return isLocalRequest(request, env);
 }
 
-export async function isAuthed(request, env) {
-  const secret = env.SESSION_SECRET;
-  if (!secret) return false;
-  const token = parseCookies(request.headers.get('cookie'))[COOKIE_NAME];
-  if (!token) return false;
-  return (await verifySessionToken(secret, token)) !== null;
+export function requireAuthEnv(env, request) {
+  if (isDevBypassEnabled(request, env)) return [];
+  const missing = [];
+  if (!normalizeTeamDomain(env?.ACCESS_TEAM_DOMAIN)) missing.push('ACCESS_TEAM_DOMAIN');
+  if (!String(env?.ACCESS_AUD ?? '').trim()) missing.push('ACCESS_AUD');
+  return missing;
 }
 
-export { COOKIE_NAME };
+export function extractAccessJwt(request) {
+  const headerJwt = request.headers.get('cf-access-jwt-assertion');
+  if (headerJwt && headerJwt.trim()) return headerJwt.trim();
+  const rawCookie = parseCookies(request.headers.get('cookie')).CF_Authorization;
+  if (!rawCookie) return null;
+  try {
+    return decodeURIComponent(rawCookie);
+  } catch {
+    return rawCookie;
+  }
+}
+
+export function clearJwksCache() {
+  jwksCache.clear();
+}
+
+async function fetchJwks(teamDomain, env, forceRefresh = false) {
+  const useCustomFetch = typeof env?.ACCESS_FETCH_IMPL === 'function';
+  const fetchImpl = useCustomFetch ? env.ACCESS_FETCH_IMPL : fetch;
+  const now = Date.now();
+
+  if (!useCustomFetch && !forceRefresh) {
+    const cached = jwksCache.get(teamDomain);
+    if (cached && now - cached.fetchedAt < JWKS_TTL_MS) {
+      return cached.keys;
+    }
+  }
+
+  const res = await fetchImpl(`https://${teamDomain}/cdn-cgi/access/certs`, {
+    cf: { cacheTtl: 900, cacheEverything: true },
+  });
+  if (!res.ok) {
+    throw new Error(`获取 Access 公钥失败（${res.status}）`);
+  }
+  const data = await res.json();
+  const keys = new Map();
+  for (const jwk of data.keys || []) {
+    if (jwk.kty === 'RSA' && jwk.kid) {
+      const cryptoKey = await crypto.subtle.importKey(
+        'jwk',
+        jwk,
+        { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' },
+        false,
+        ['verify'],
+      );
+      keys.set(jwk.kid, cryptoKey);
+    }
+  }
+
+  if (!useCustomFetch) {
+    jwksCache.set(teamDomain, { keys, fetchedAt: now });
+  }
+  return keys;
+}
+
+export function accessLogoutUrl() {
+  return ACCESS_LOGOUT_PATH;
+}
+
+export async function authenticateRequest(request, env) {
+  if (isDevBypassEnabled(request, env)) {
+    const allowed = parseAllowedEmails(env?.OWNER_EMAIL);
+    return {
+      ok: true,
+      email: allowed[0] || 'local@dev',
+      sub: 'local-dev',
+      source: 'dev-bypass',
+    };
+  }
+
+  const teamDomain = normalizeTeamDomain(env?.ACCESS_TEAM_DOMAIN);
+  const expectedAud = String(env?.ACCESS_AUD ?? '').trim();
+  if (!teamDomain || !expectedAud) {
+    return { ok: false, status: 500, error: '服务未配置 Cloudflare Access 环境变量' };
+  }
+
+  const token = extractAccessJwt(request);
+  if (!token) {
+    return { ok: false, status: 401, error: '需要通过 Cloudflare Access 登录后访问' };
+  }
+
+  const segments = token.split('.');
+  if (segments.length !== 3) {
+    return { ok: false, status: 401, error: 'Access 凭据格式无效' };
+  }
+
+  let header;
+  let payload;
+  try {
+    header = decodeJwtPart(segments[0]);
+    payload = decodeJwtPart(segments[1]);
+  } catch {
+    return { ok: false, status: 401, error: 'Access 凭据解析失败' };
+  }
+
+  if (header.alg !== 'RS256' || !header.kid) {
+    return { ok: false, status: 401, error: '不支持的 Access 签名算法' };
+  }
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (typeof payload.exp !== 'number' || payload.exp < nowSec - 30) {
+    return { ok: false, status: 401, error: '登录会话已过期，请刷新页面重新验证' };
+  }
+  if (typeof payload.nbf === 'number' && payload.nbf > nowSec + 60) {
+    return { ok: false, status: 401, error: 'Access 凭据尚未生效' };
+  }
+
+  const expectedIss = `https://${teamDomain}`;
+  if (payload.iss !== expectedIss) {
+    return { ok: false, status: 403, error: 'Access 签发域不匹配' };
+  }
+
+  const audList = Array.isArray(payload.aud) ? payload.aud : [payload.aud];
+  if (!audList.includes(expectedAud)) {
+    return { ok: false, status: 403, error: 'Access 应用受众不匹配' };
+  }
+
+  try {
+    let keys = await fetchJwks(teamDomain, env, false);
+    let key = keys.get(header.kid);
+    if (!key) {
+      keys = await fetchJwks(teamDomain, env, true);
+      key = keys.get(header.kid);
+    }
+    if (!key) {
+      return { ok: false, status: 401, error: '未找到对应的 Access 验签公钥' };
+    }
+
+    const signedData = new TextEncoder().encode(`${segments[0]}.${segments[1]}`);
+    const signature = b64urlDecode(segments[2]);
+    const valid = await crypto.subtle.verify('RSASSA-PKCS1-v1_5', key, signature, signedData);
+    if (!valid) {
+      return { ok: false, status: 401, error: 'Access 凭据签名验证失败' };
+    }
+  } catch (err) {
+    return { ok: false, status: 503, error: `Access 验签服务暂不可用：${err.message}` };
+  }
+
+  const email = String(payload.email || request.headers.get('cf-access-authenticated-user-email') || '')
+    .toLowerCase()
+    .trim();
+
+  const allowedEmails = parseAllowedEmails(env?.OWNER_EMAIL);
+  if (allowedEmails.length > 0 && (!email || !allowedEmails.includes(email))) {
+    return { ok: false, status: 403, error: '当前账号无权访问此台账' };
+  }
+
+  return {
+    ok: true,
+    email: email || String(payload.sub || 'owner'),
+    sub: payload.sub || null,
+    source: 'cloudflare-access',
+  };
+}

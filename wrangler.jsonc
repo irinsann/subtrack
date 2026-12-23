@@ -2,9 +2,10 @@
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "subtrack",
   "main": "src/index.js",
-  "compatibility_date": "2025-01-15",
+  "compatibility_date": "2026-12-23",
   "compatibility_flags": ["nodejs_compat"],
-  "workers_dev": true,
+  // 关闭 workers.dev，确保全部流量经由受 Cloudflare Access 保护的自定义域名进入。
+  "workers_dev": false,
   "preview_urls": false,
 
   // 自定义域名：由 Cloudflare 自动创建 DNS 记录并签发证书（irin.im 在本账号下）。
@@ -23,6 +24,13 @@
     "run_worker_first": true
   },
 
+  // Cloudflare Access 鉴权参数（非机密，可在 Zero Trust → Access → Applications 查看）。
+  // 如需额外按邮箱白名单二次校验，可用 `npm run cf -- secret put OWNER_EMAIL` 设置（不写入公开仓库）。
+  "vars": {
+    "ACCESS_TEAM_DOMAIN": "irin-auth.cloudflareaccess.com",
+    "ACCESS_AUD": "bba092bd078dd1a0b0052ec31011556cccb029057c3ef49d63323e3b81169716"
+  },
+
   // D1 数据库绑定（subtrack，已创建并完成远程迁移）。
   // 如需部署到其它账号，请把 database_id 换成该账号下新建的 D1 ID。
   "d1_databases": [
@@ -35,6 +43,9 @@
   ],
 
   "observability": {
-    "enabled": true
+    "enabled": true,
+    "traces": {
+      "enabled": true
+    }
   }
 }

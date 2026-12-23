@@ -1,5 +1,5 @@
 // 前端逻辑：零依赖，原生 ES module。
-// 数据全部通过 /api/* 获取，会话由 HttpOnly Cookie 承载。
+// 数据全部通过 /api/* 获取，登录态由 Cloudflare Access（CF_Authorization）承载。
 
 // 与服务端共用同一份周期推算实现（build.mjs 会把 src/lib/dates.js 复制到 public/lib/）
 import {
@@ -48,6 +48,9 @@ const STATUS_ORDER = { expired: 0, expiring: 1, active: 2, lifetime: 3, unknown:
 
 const state = {
   authed: false,
+  user: null,
+  teamDomain: 'irin-auth.cloudflareaccess.com',
+  logoutUrl: '/cdn-cgi/access/logout',
   today: '',
   members: [],
   summary: null,
@@ -226,11 +229,23 @@ function toast(msg, type = 'ok') {
 }
 
 async function api(path, options = {}) {
-  const res = await fetch(path, {
-    credentials: 'same-origin',
-    headers: { 'content-type': 'application/json', ...(options.headers || {}) },
-    ...options,
-  });
+  let res;
+  try {
+    res = await fetch(path, {
+      credentials: 'same-origin',
+      headers: { 'content-type': 'application/json', ...(options.headers || {}) },
+      ...options,
+    });
+  } catch (err) {
+    // Cloudflare Access 会话过期时，XHR 跨源跳转到 *.cloudflareaccess.com 会触发网络/CORS 错误
+    throw new Error('网络异常或登录会话已过期，请刷新页面重新验证');
+  }
+  const ct = (res.headers.get('content-type') || '').toLowerCase();
+  if (ct.includes('text/html')) {
+    state.authed = false;
+    showAuthGate('登录会话已过期，请重新通过 Cloudflare Access 验证', { status: 401 });
+    throw new Error('登录会话已过期，请重新验证');
+  }
   let data = null;
   const text = await res.text();
   if (text) {
@@ -240,10 +255,11 @@ async function api(path, options = {}) {
       data = { ok: false, error: text.slice(0, 200) };
     }
   }
-  if (res.status === 401 && !path.endsWith('/login')) {
+  if (res.status === 401 || res.status === 403) {
     state.authed = false;
-    showLogin();
-    throw new Error('登录已过期，请重新登录');
+    const msg = (data && data.error) || (res.status === 403 ? '当前账号无权访问此台账' : '登录会话已过期，请重新验证');
+    showAuthGate(msg, { status: res.status });
+    throw new Error(msg);
   }
   if (!res.ok || (data && data.ok === false)) {
     const err = new Error((data && data.error) || `请求失败（${res.status}）`);
@@ -255,16 +271,50 @@ async function api(path, options = {}) {
   return data || {};
 }
 
-/* ---------------- 登录 ---------------- */
+/* ---------------- Cloudflare Access 鉴权 ---------------- */
 
-function showLogin() {
+function updateAuthMeta({ teamDomain, logoutUrl, email } = {}) {
+  if (teamDomain) state.teamDomain = teamDomain;
+  if (logoutUrl) state.logoutUrl = logoutUrl;
+  const foot = $('#auth-foot');
+  if (foot) {
+    foot.innerHTML = state.teamDomain
+      ? `由 Cloudflare Access（<code>${esc(state.teamDomain)}</code>）提供身份验证`
+      : '由 Cloudflare Access 提供身份验证';
+  }
+  const switchBtn = $('#auth-switch-btn');
+  if (switchBtn) switchBtn.href = state.logoutUrl;
+  const logoutBtn = $('#logout-btn');
+  if (logoutBtn) {
+    logoutBtn.href = state.logoutUrl;
+    logoutBtn.title = email ? `当前账号：${email} · 点击退出登录` : '退出登录';
+  }
+}
+
+function showAuthGate(message = '', { status = 401, disableRetry = false } = {}) {
   if (modalCloser) closeOpenModal();
   $('#view-main').classList.add('hidden');
   $('#view-login').classList.remove('hidden');
   closeDrawer({ restoreFocus: false });
   document.body.style.overflow = '';
-  $('#login-form')?.reset();
-  $('#login-form input[name=password]')?.focus();
+  const errEl = $('#login-error');
+  if (errEl) {
+    if (message) {
+      errEl.textContent = message;
+      errEl.classList.remove('hidden');
+    } else {
+      errEl.classList.add('hidden');
+    }
+  }
+  const retryBtn = $('#auth-retry-btn');
+  if (retryBtn) {
+    retryBtn.disabled = disableRetry;
+    retryBtn.textContent = disableRetry ? '等待配置' : '通过 Cloudflare Access 验证';
+  }
+  const switchBtn = $('#auth-switch-btn');
+  if (switchBtn) {
+    switchBtn.classList.toggle('hidden', disableRetry || status !== 403);
+  }
 }
 
 function showMain() {
@@ -275,60 +325,37 @@ function showMain() {
 async function init() {
   const sortSelect = $('#sort-select');
   if (sortSelect) sortSelect.value = state.filter.sort;
-  const session = await api('/api/session');
-  if (!session.configured) {
-    showLogin();
-    const el = $('#login-error');
-    el.textContent = `服务尚未配置：缺少 ${session.missing.join('、')}`;
-    el.classList.remove('hidden');
-    const btn = $('#login-form button[type=submit]');
-    btn.disabled = true;
-    btn.textContent = '等待配置';
+  let session;
+  try {
+    session = await api('/api/session');
+  } catch (err) {
+    showAuthGate(err.message || '无法验证 Cloudflare Access 登录状态');
     return;
   }
-  state.authed = session.authed;
+  updateAuthMeta({
+    teamDomain: session.team_domain,
+    logoutUrl: session.logout_url,
+    email: session.user?.email,
+  });
+  if (!session.configured) {
+    showAuthGate(`服务尚未配置：缺少 ${(session.missing || []).join('、')}`, { disableRetry: true });
+    return;
+  }
+  state.authed = Boolean(session.authed);
+  state.user = session.user || null;
   state.today = session.today;
   if (state.authed) {
     showMain();
     await loadData();
   } else {
-    showLogin();
+    showAuthGate(session.error || '需要通过 Cloudflare Access 登录后访问', {
+      status: session.auth_status || 401,
+    });
   }
 }
 
-$('#login-form').addEventListener('submit', async (e) => {
-  e.preventDefault();
-  const btn = e.target.querySelector('button[type=submit]');
-  const errEl = $('#login-error');
-  errEl.classList.add('hidden');
-  const label = btn.textContent;
-  btn.disabled = true;
-  btn.textContent = '验证中…';
-  try {
-    await api('/api/login', {
-      method: 'POST',
-      body: JSON.stringify({ password: new FormData(e.target).get('password') }),
-    });
-    state.authed = true;
-    showMain();
-    await loadData();
-  } catch (err) {
-    errEl.textContent = err.message;
-    errEl.classList.remove('hidden');
-  } finally {
-    btn.disabled = false;
-    btn.textContent = label;
-  }
-});
-
-$('#logout-btn').addEventListener('click', async () => {
-  try {
-    await api('/api/logout', { method: 'POST' });
-  } catch {
-    /* 忽略 */
-  }
-  state.authed = false;
-  showLogin();
+$('#auth-retry-btn')?.addEventListener('click', () => {
+  window.location.reload();
 });
 
 /* ---------------- 数据加载与渲染 ---------------- */
@@ -1985,8 +2012,5 @@ function confirmDialog(message) {
 
 init().catch((err) => {
   console.error(err);
-  showLogin();
-  const el = $('#login-error');
-  el.textContent = err.message || '无法连接到服务';
-  el.classList.remove('hidden');
+  showAuthGate(err.message || '无法连接到服务');
 });

@@ -1,9 +1,9 @@
 // Cloudflare Worker 入口：静态资源 + JSON API
 //
+// 鉴权：Cloudflare Access（Zero Trust）边缘拦截 + Worker 内 RS256 JWT 纵深验签
+//
 // 路由：
-//   POST   /api/login                 登录（校验口令，下发签名 Cookie）
-//   POST   /api/logout                退出
-//   GET    /api/session               当前登录状态 / 是否已初始化
+//   GET    /api/session               当前 Cloudflare Access 登录状态 / 配置状态
 //   GET    /api/members               会员列表（含其最新记录）
 //   POST   /api/members               新增会员
 //   PATCH  /api/members/:id           修改会员
@@ -32,11 +32,10 @@ import {
 } from './lib/dates.js';
 import { resolveFx, sanitizeRate, saveManualRate } from './lib/fx.js';
 import {
-  createSessionToken,
-  sessionCookieHeader,
-  clearSessionCookieHeader,
-  isAuthed,
-  timingSafeEqual,
+  authenticateRequest,
+  requireAuthEnv,
+  normalizeTeamDomain,
+  accessLogoutUrl,
 } from './lib/auth.js';
 
 const JSON_HEADERS = {
@@ -59,14 +58,6 @@ function todayStr(env) {
   return fmtDate(new Date(ts));
 }
 
-function isSecure(request) {
-  try {
-    return new URL(request.url).protocol === 'https:';
-  } catch {
-    return true;
-  }
-}
-
 async function readJson(request) {
   const text = await request.text();
   if (!text) return {};
@@ -75,43 +66,6 @@ async function readJson(request) {
   } catch {
     throw new ValidationError('请求体不是合法 JSON');
   }
-}
-
-// 登录失败节流：同一 IP 连续失败 5 次后锁 10 分钟。
-// 注意：这是单实例内存计数，仅作为"防暴力猜测"的兜底，不是强一致的安全边界。
-const LOGIN_MAX_FAILS = 5;
-const LOGIN_LOCK_MS = 10 * 60 * 1000;
-const loginFailures = new Map();
-
-function clientIp(request) {
-  return request.headers.get('cf-connecting-ip') || request.headers.get('x-forwarded-for') || 'unknown';
-}
-
-function loginLocked(ip) {
-  const rec = loginFailures.get(ip);
-  if (!rec) return 0;
-  if (rec.lockedUntil && rec.lockedUntil > Date.now()) return rec.lockedUntil - Date.now();
-  if (rec.lockedUntil && rec.lockedUntil <= Date.now()) loginFailures.delete(ip);
-  return 0;
-}
-
-function recordLoginFailure(ip) {
-  const rec = loginFailures.get(ip) || { count: 0, lockedUntil: 0 };
-  rec.count += 1;
-  if (rec.count >= LOGIN_MAX_FAILS) {
-    rec.lockedUntil = Date.now() + LOGIN_LOCK_MS;
-    rec.count = 0;
-  }
-  loginFailures.set(ip, rec);
-  // 防止 Map 无限增长
-  if (loginFailures.size > 5000) loginFailures.clear();
-}
-
-function requireEnv(env) {
-  const missing = [];
-  if (!env.SESSION_SECRET) missing.push('SESSION_SECRET');
-  if (!env.ACCESS_PASSWORD) missing.push('ACCESS_PASSWORD');
-  return missing;
 }
 
 /** 组装「会员 + 其记录」的视图，供前端一次性渲染；fx 用于给美元记录折算人民币 */
@@ -247,62 +201,44 @@ async function handleApi(request, env, url) {
   }
 
   if (pathname === '/api/session' && method === 'GET') {
-    const missing = requireEnv(env);
+    const missing = requireAuthEnv(env, request);
+    const teamDomain = normalizeTeamDomain(env?.ACCESS_TEAM_DOMAIN);
+    if (missing.length) {
+      return json({
+        ok: true,
+        auth_mode: 'cloudflare_access',
+        team_domain: teamDomain || null,
+        configured: false,
+        missing,
+        authed: false,
+        user: null,
+        logout_url: accessLogoutUrl(),
+        today,
+      });
+    }
+    const auth = await authenticateRequest(request, env);
     return json({
       ok: true,
-      configured: missing.length === 0,
-      missing,
-      authed: missing.length === 0 ? await isAuthed(request, env) : false,
+      auth_mode: 'cloudflare_access',
+      team_domain: teamDomain || null,
+      configured: true,
+      missing: [],
+      authed: auth.ok,
+      user: auth.ok ? { email: auth.email } : null,
+      ...(auth.ok ? {} : { error: auth.error, auth_status: auth.status }),
+      logout_url: accessLogoutUrl(),
       today,
     });
   }
 
-  if (pathname === '/api/login' && method === 'POST') {
-    const missing = requireEnv(env);
-    if (missing.length) {
-      return bad(`服务未配置：${missing.join(', ')}，请在 Cloudflare 控制台或 .dev.vars 中设置`, 500);
-    }
-    const ip = clientIp(request);
-    const locked = loginLocked(ip);
-    if (locked) {
-      return json(
-        { ok: false, error: `尝试次数过多，请 ${Math.ceil(locked / 60000)} 分钟后再试` },
-        429,
-      );
-    }
-    let body;
-    try {
-      body = await readJson(request);
-    } catch {
-      return bad('请求体不是合法 JSON');
-    }
-    const pwd = typeof body.password === 'string' ? body.password : '';
-    if (!pwd || !timingSafeEqual(pwd, env.ACCESS_PASSWORD)) {
-      recordLoginFailure(ip);
-      return bad('口令不正确', 401);
-    }
-    loginFailures.delete(ip);
-    const token = await createSessionToken(env.SESSION_SECRET);
-    return json(
-      { ok: true },
-      200,
-      { 'set-cookie': sessionCookieHeader(token, { secure: isSecure(request) }) },
-    );
-  }
-
-  if (pathname === '/api/logout' && method === 'POST') {
-    return json({ ok: true }, 200, {
-      'set-cookie': clearSessionCookieHeader({ secure: isSecure(request) }),
-    });
-  }
-
-  // ---- 以下均需登录 ----
-  const missing = requireEnv(env);
+  // ---- 以下均需 Cloudflare Access 鉴权 ----
+  const missing = requireAuthEnv(env, request);
   if (missing.length) {
     return bad(`服务未配置：${missing.join(', ')}`, 500);
   }
-  if (!(await isAuthed(request, env))) {
-    return bad('未登录或登录已过期', 401);
+  const auth = await authenticateRequest(request, env);
+  if (!auth.ok) {
+    return bad(auth.error, auth.status);
   }
 
   // GET /api/members

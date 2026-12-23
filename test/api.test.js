@@ -1,5 +1,5 @@
 // 集成测试：直接把 src/index.js 的 fetch 当作 HTTP 入口，
-// 用 node:sqlite 模拟 D1，覆盖登录、会员 CRUD、记录、续费、导出和统计。
+// 用 node:sqlite 模拟 D1，覆盖 Cloudflare Access 鉴权、会员 CRUD、记录、续费、导出和统计。
 
 import { test, before } from 'node:test';
 import assert from 'node:assert/strict';
@@ -8,12 +8,10 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import worker from '../src/index.js';
-import { createTestDb, req, cookieValue } from './helpers.js';
+import { createTestDb, createAccessTestAuth, req } from './helpers.js';
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
-const ENV = {
-  SESSION_SECRET: 'test-secret-value-0123456789abcdef',
-  ACCESS_PASSWORD: 'let-me-in',
+const BASE_ENV = {
   TZ_OFFSET_MINUTES: '480',
   // 测试不访问外网：用假数据源模拟实时汇率接口
   FX_FETCH_IMPL: async (url) => {
@@ -29,10 +27,11 @@ const ENV = {
 
 let db;
 let env;
-let cookie;
+let accessAuth;
+let jwt;
 
 async function call(path, opts = {}) {
-  return worker.fetch(req(path, { cookie, ...opts }), env);
+  return worker.fetch(req(path, { jwt, ...opts }), env);
 }
 
 async function jsonOf(res) {
@@ -45,11 +44,12 @@ before(async () => {
     await Promise.all(files.map((f) => readFile(join(root, 'migrations', f), 'utf8')))
   ).join('\n');
   db = await createTestDb(schema);
-  env = { ...ENV, DB: db };
+  accessAuth = await createAccessTestAuth();
+  env = { ...BASE_ENV, ...accessAuth.env, DB: db };
 });
 
 test('健康检查不需要登录', async () => {
-  const res = await call('/api/health');
+  const res = await worker.fetch(req('/api/health'), env);
   assert.equal(res.status, 200);
   assert.equal((await jsonOf(res)).ok, true);
 });
@@ -66,42 +66,75 @@ test('非本地 HTTP 请求 301 跳转到 HTTPS（保留路径与查询串）', 
   assert.equal(dev.status, 200);
 });
 
-test('未登录时访问数据接口返回 401', async () => {
-  const res = await call('/api/members');
+test('未携带 Cloudflare Access JWT 时访问数据接口返回 401', async () => {
+  const res = await worker.fetch(req('/api/members'), env);
   assert.equal(res.status, 401);
+  const session = await jsonOf(await worker.fetch(req('/api/session'), env));
+  assert.equal(session.configured, true);
+  assert.equal(session.authed, false);
+  assert.equal(session.auth_mode, 'cloudflare_access');
+  assert.equal(session.team_domain, 'irin-auth.cloudflareaccess.com');
 });
 
-test('缺少环境变量时 /api/session 提示未配置', async () => {
+test('缺少 Cloudflare Access 环境变量时 /api/session 提示未配置', async () => {
   const res = await worker.fetch(req('/api/session'), { DB: db });
   const body = await jsonOf(res);
   assert.equal(body.configured, false);
-  assert.deepEqual(body.missing.sort(), ['ACCESS_PASSWORD', 'SESSION_SECRET']);
+  assert.deepEqual(body.missing.sort(), ['ACCESS_AUD', 'ACCESS_TEAM_DOMAIN']);
 });
 
-test('错误口令登录失败', async () => {
-  const res = await call('/api/login', { method: 'POST', body: { password: 'wrong' } });
+test('已移除旧口令登录接口', async () => {
+  const res = await worker.fetch(req('/api/login', { method: 'POST', body: { password: 'any' } }), env);
   assert.equal(res.status, 401);
-  assert.equal(cookieValue(res), null);
 });
 
-test('正确口令登录并拿到会话 Cookie', async () => {
-  const res = await call('/api/login', { method: 'POST', body: { password: 'let-me-in' } });
-  assert.equal(res.status, 200);
-  const c = cookieValue(res);
-  assert.ok(c && c.startsWith('subtrack_session='));
-  assert.match(res.headers.get('set-cookie'), /HttpOnly/);
-  assert.match(res.headers.get('set-cookie'), /SameSite=Lax/);
-  cookie = c;
+test('有效 Cloudflare Access JWT 通过校验（Header 与 CF_Authorization Cookie）', async () => {
+  jwt = await accessAuth.signToken();
 
-  const session = await (await call('/api/session')).json();
+  const session = await jsonOf(await call('/api/session'));
   assert.equal(session.authed, true);
+  assert.equal(session.user.email, accessAuth.email);
+  assert.equal(session.logout_url, '/cdn-cgi/access/logout');
+
+  const viaCookie = await worker.fetch(
+    req('/api/session', { cookie: `CF_Authorization=${encodeURIComponent(jwt)}` }),
+    env,
+  );
+  const cookieSession = await jsonOf(viaCookie);
+  assert.equal(cookieSession.authed, true);
+  assert.equal(cookieSession.user.email, accessAuth.email);
 });
 
-test('伪造 Cookie 无法通过校验', async () => {
-  const forged = cookie.slice(0, -4) + 'dead';
-  assert.notEqual(forged, cookie);
-  const res = await worker.fetch(req('/api/members', { cookie: forged }), env);
-  assert.equal(res.status, 401);
+test('伪造签名、过期、错误 iss / aud / email 的 JWT 均无法通过校验', async () => {
+  const forged = jwt.slice(0, -4) + (jwt.endsWith('AAAA') ? 'BBBB' : 'AAAA');
+  assert.equal((await worker.fetch(req('/api/members', { jwt: forged }), env)).status, 401);
+
+  const expired = await accessAuth.signToken({ exp: Math.floor(Date.now() / 1000) - 120 });
+  assert.equal((await worker.fetch(req('/api/members', { jwt: expired }), env)).status, 401);
+
+  const wrongIss = await accessAuth.signToken({ iss: 'https://other-team.cloudflareaccess.com' });
+  assert.equal((await worker.fetch(req('/api/members', { jwt: wrongIss }), env)).status, 403);
+
+  const wrongAud = await accessAuth.signToken({ aud: ['other-aud'] });
+  assert.equal((await worker.fetch(req('/api/members', { jwt: wrongAud }), env)).status, 403);
+
+  const wrongEmail = await accessAuth.signToken({ email: 'intruder@example.com' });
+  assert.equal((await worker.fetch(req('/api/members', { jwt: wrongEmail }), env)).status, 403);
+});
+
+test('DEV_BYPASS_AUTH 仅在本地请求生效，线上域名不会绕过', async () => {
+  const devEnv = { ...env, DEV_BYPASS_AUTH: '1' };
+  const localRes = await worker.fetch(
+    req('/api/session', { origin: 'http://127.0.0.1:8787' }),
+    devEnv,
+  );
+  assert.equal((await jsonOf(localRes)).authed, true);
+
+  const prodRes = await worker.fetch(
+    req('/api/members', { origin: 'https://subtrack.irin.im' }),
+    devEnv,
+  );
+  assert.equal(prodRes.status, 401);
 });
 
 test('创建会员，重名返回 409', async () => {
@@ -422,12 +455,6 @@ test('永久会员：lifetime 记录无到期日、不计入月均 / 日均，�
 
   assert.equal((await call(`/api/members/${member.id}`, { method: 'DELETE' })).status, 200);
   assert.equal((await call(`/api/members/${secondMember.id}`, { method: 'DELETE' })).status, 200);
-});
-
-test('退出登录后 Cookie 失效', async () => {
-  const res = await call('/api/logout', { method: 'POST' });
-  assert.equal(res.status, 200);
-  assert.match(res.headers.get('set-cookie'), /Max-Age=0/);
 });
 
 test('未知接口返回 404', async () => {

@@ -1,5 +1,5 @@
 // 永久会员选项 —— 新增会员开关、永久态卡片/抽屉/筛选、记录表单 lifetime 周期与落库冒烟测试。
-// 用法：node scripts/ui-lifetime-smoke.mjs [http://127.0.0.1:8787] [口令]
+// 用法：node scripts/ui-lifetime-smoke.mjs [http://127.0.0.1:8787]（需在本地 .dev.vars 开启 DEV_BYPASS_AUTH=1）
 // 只建议在本地/测试环境运行；脚本会在结尾删除自己创建的临时会员。
 
 import { spawn } from 'node:child_process';
@@ -10,7 +10,6 @@ import { join } from 'node:path';
 import { addDays } from '../src/lib/dates.js';
 
 const base = process.argv[2] || 'http://127.0.0.1:8787';
-const password = process.argv[3] || 'let-me-in';
 const CHROME = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 const port = 9359;
 const userDir = await mkdtemp(join(tmpdir(), 'subtrack-lifetime-'));
@@ -36,8 +35,7 @@ const getMembers = () => ev(`(async () => (await fetch('/api/members', { credent
 const forecastState = () => ev(`(() => { const f = document.querySelector('#member-form'); const q = s => f.querySelector(s); return { text: q('[data-role=r_forecast_text]').textContent.trim(), left: q('[data-role=r_forecast_left]').textContent.trim(), cls: q('[data-role=r_forecast]').className }; })()`);
 
 try {
-  await S('Page.navigate', { url: base + '/' }); await sleep(900);
-  await ev(`(() => { const f = document.querySelector('#login-form'); f.password.value = ${JSON.stringify(password)}; f.requestSubmit(); return true; })()`); await sleep(1700);
+  await S('Page.navigate', { url: base + '/' }); await sleep(1500);
   const before = await getMembers();
   const today = before.today;
   const initial = { total: before.members.length, lifetime: before.summary.counts.lifetime || 0, active: before.summary.counts.active || 0 };

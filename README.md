@@ -5,12 +5,12 @@
 
 一个可以部署到 **Cloudflare Workers** 或 **Cloudflare Pages** 的小服务，用来记录各个会员的价格和到期时间。
 
-> **线上演示**：https://subtrack.irin.im （自定义域名，已绑定到 Worker `subtrack`；备用地址 https://subtrack.irin.workers.dev 。Cloudflare Workers + 远程 D1，线上库需要登录口令访问。**Fork 自部署时请换成自己的 D1 与域名，见下方「Fork 与自部署提示」。**）
+> **线上演示**：https://subtrack.irin.im （自定义域名，已绑定到 Worker `subtrack`，通过 Cloudflare Access `irin-auth.cloudflareaccess.com` 鉴权。Cloudflare Workers + 远程 D1。**Fork 自部署时请换成自己的 D1、域名与 Access 配置，见下方「Fork 与自部署提示」。**）
 
 - 后端：Cloudflare Worker（原生 ES module，无框架、无运行时依赖）
 - 数据库：Cloudflare **D1**（SQLite）
 - 前端：原生 HTML/CSS/JS，移动端自适应；界面字体 Fraunces + Manrope 随站点打包（SIL OFL），不依赖外部 CDN
-- 鉴权：单口令登录 + 签名 HttpOnly Cookie
+- 鉴权：Cloudflare Access（`irin-auth.cloudflareaccess.com`）边缘拦截 + Worker 内 RS256 JWT 纵深验签
 - 货币：人民币（CNY）/ 美元（USD）双币种，**美元自动按实时汇率折算成人民币**
 
 ---
@@ -75,7 +75,7 @@
 | 人民币合计 | 顶部主卡同时显示「折合人民币 · 月成本」与「日均成本」胶囊，分别汇总人民币与美元折算后的月均 / 日均成本 |
 | 一键续费 | 从上一期到期日的次日开始，自动生成新一期记录 |
 | 导出 | 一键导出 CSV（带 BOM，Excel 直接打开不乱码，含「折合人民币月成本」「折合人民币日成本」列）或 JSON 备份 |
-| 登录保护 | 口令登录，会话 30 天，Cookie 为 HttpOnly + SameSite=Lax，连续输错 5 次锁定 10 分钟 |
+| 登录保护 | Cloudflare Access（`irin-auth.cloudflareaccess.com`）边缘认证 + Worker 内 RS256 JWT 验签（校验签名、`iss`、`aud`、有效期及可选 `OWNER_EMAIL`） |
 
 ### 交互与操作逻辑
 
@@ -188,7 +188,7 @@ subtrack/
 │       ├── dates.js        # 日期/周期/成本折算（纯函数，前后端共用）
 │       ├── fx.js           # USD→CNY 汇率：拉取、缓存、手动覆盖、失败回退
 │       ├── store.js        # D1 数据访问层
-│       └── auth.js         # 口令校验 + 签名 Cookie
+│       └── auth.js         # Cloudflare Access RS256 JWT 验签与本地开发跳过开关
 ├── web/                    # 前端源码（构建时复制到 public/）
 │   ├── index.html
 │   ├── styles.css
@@ -231,14 +231,15 @@ cp .dev.vars.example .dev.vars
 编辑 `.dev.vars`：
 
 ```ini
-ACCESS_PASSWORD=你的访问口令
-SESSION_SECRET=至少 32 位的随机字符串
+ACCESS_TEAM_DOMAIN=irin-auth.cloudflareaccess.com
+ACCESS_AUD=你的-Access-应用-AUD
+# 可选：额外按邮箱二次校验
+# OWNER_EMAIL=you@example.com
 # 可选：实时接口失败且从未缓存时的兜底汇率
 # USD_CNY_RATE=7.2
-LOCAL_DEV=1   # 本地 wrangler dev 跳过 HTTPS 强制跳转（示例文件已内置）
+DEV_BYPASS_AUTH=1 # 仅本地开发生效，跳过 Cloudflare Access 校验
+LOCAL_DEV=1       # 本地 wrangler dev 跳过 HTTPS 强制跳转（示例文件已内置）
 ```
-
-> 生成随机密钥：`openssl rand -hex 32`
 
 ### 2. 初始化本地数据库
 
@@ -351,11 +352,16 @@ npm run cf -- d1 create subtrack # 已有同名库时跳过
 npm run db:migrate:remote
 ```
 
-#### A3. 设置环境变量
+#### A3. 配置 Cloudflare Access 与环境变量
+
+1. 在 Cloudflare Zero Trust → **Access → Applications** 创建自托管应用（域名填你的站点域名，例如 `subtrack.irin.im`），并绑定仅允许本人邮箱访问的可复用策略。
+2. 将应用的 Team Domain（如 `irin-auth.cloudflareaccess.com`）和 **Application Audience (AUD) Tag** 填入 `wrangler.jsonc` 的 `vars`：
+   - `ACCESS_TEAM_DOMAIN`
+   - `ACCESS_AUD`
+3. （可选，推荐）将允许的邮箱作为 Secret 写入 Worker，做 Worker 层二次校验（不写入公开仓库）：
 
 ```bash
-npm run cf -- secret put ACCESS_PASSWORD   # 登录口令
-npm run cf -- secret put SESSION_SECRET    # 至少 32 位随机串
+npm run cf -- secret put OWNER_EMAIL
 ```
 
 可选：`npm run cf -- secret put TZ_OFFSET_MINUTES`，默认 `480`（东八区），用于判定「今天」。
@@ -384,7 +390,7 @@ npm run deploy       # = node build.mjs && node scripts/cf.mjs deploy（复用�
    - 构建命令：`node build.mjs`（或 `npm run build`）
    - 构建输出目录：`public`
 2. 在 Pages 项目里绑定 D1 数据库，**变量名必须是 `DB`**。
-3. 在 Pages 项目的环境变量里添加 `ACCESS_PASSWORD`、`SESSION_SECRET`。
+3. 在 Pages 项目的环境变量里添加 `ACCESS_TEAM_DOMAIN`、`ACCESS_AUD`（以及可选的 `OWNER_EMAIL`），并在 Zero Trust 为该域名创建对应的 Cloudflare Access 应用。
 4. `functions/api/[[path]].js` 会被 Pages 自动识别为 `/api/*` 的处理函数（它复用同一份 `src/index.js`）。
 5. 执行 `node scripts/cf.mjs d1 migrations apply subtrack --remote` 初始化线上表结构。
 6. 手动上传也可以：
@@ -399,14 +405,12 @@ npm run deploy       # = node build.mjs && node scripts/cf.mjs deploy（复用�
 
 ## API 一览
 
-除 `/api/health`、`/api/session`、`/api/login` 外，其余接口都需要登录 Cookie。
+除 `/api/health`、`/api/session` 外，其余接口均需要有效的 Cloudflare Access JWT（`Cf-Access-Jwt-Assertion` 请求头或 `CF_Authorization` Cookie）。
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
 | GET | `/api/health` | 健康检查 |
-| GET | `/api/session` | 登录状态 / 环境变量是否配置完整 |
-| POST | `/api/login` | `{ password }`，成功后下发 Cookie |
-| POST | `/api/logout` | 清除 Cookie |
+| GET | `/api/session` | 当前 Cloudflare Access 登录态与配置状态 |
 | GET | `/api/members` | 会员列表（含各自记录、状态、折算成本）+ 汇总 |
 | POST | `/api/members` | 新增会员，可附带 `record` 字段同时写入首条记录 |
 | PATCH | `/api/members/:id` | 修改会员 |
@@ -485,18 +489,18 @@ npm test
 - `test/api.test.js`：用 `node:sqlite` 模拟 D1，把 Worker 的 `fetch` 当 HTTP 入口跑完整流程（登录、CRUD、续费、导出、级联删除、鉴权失败等）
 - `test/fx.test.js`：汇率校验、缓存命中、12 小时过期自动刷新、美元自动折算、手动汇率、恢复自动更新、502 保留手动值、缓存旧值/默认值/环境变量兜底、旧币种不误换算
 
-可选的浏览器冒烟测试（需要本机装了 Chrome）：
+可选的浏览器冒烟测试（需要本机装了 Chrome，且本地 `.dev.vars` 开启 `DEV_BYPASS_AUTH=1`）：
 
 ```bash
-node scripts/ui-smoke.mjs http://127.0.0.1:8787 你的口令
+node scripts/ui-smoke.mjs http://127.0.0.1:8787
 # 汇率相关的界面流程（会临时改手动汇率再恢复自动，只建议在本地/测试环境跑）
-node scripts/ui-fx-smoke.mjs http://127.0.0.1:8787 你的口令
+node scripts/ui-fx-smoke.mjs http://127.0.0.1:8787
 # 交互与操作逻辑（会临时创建并在结尾删除一个测试会员）
-node scripts/ui-interaction-smoke.mjs http://127.0.0.1:8787 你的口令
+node scripts/ui-interaction-smoke.mjs http://127.0.0.1:8787
 # 新增会员自定义起止时间并自动算周期（会临时创建并在结尾删除一个测试会员）
-node scripts/ui-daterange-smoke.mjs http://127.0.0.1:8787 你的口令
+node scripts/ui-daterange-smoke.mjs http://127.0.0.1:8787
 # 永久会员开关、永久态卡片/抽屉/筛选与记录表单（会临时创建并在结尾删除一个测试会员）
-node scripts/ui-lifetime-smoke.mjs http://127.0.0.1:8787 你的口令
+node scripts/ui-lifetime-smoke.mjs http://127.0.0.1:8787
 ```
 
 ---
@@ -513,30 +517,27 @@ node scripts/ui-lifetime-smoke.mjs http://127.0.0.1:8787 你的口令
 仓库当前 [wrangler.jsonc](wrangler.jsonc) 是为作者线上实例配置的，Fork 后请改成你自己的资源：
 
 1. `database_id`：运行 `npm run cf -- d1 create subtrack`，把新 ID 填回 `d1_databases[0].database_id`。
-2. `routes`：把 `subtrack.irin.im` 改成你的域名，或删除 `routes` 仅使用 `workers_dev`；`workers_dev` 可按需保留。
-3. `npm run cf:login` 登录你自己的 Cloudflare 账号，再运行 `npm run db:migrate:remote`、设置 `ACCESS_PASSWORD` / `SESSION_SECRET`，最后 `npm run deploy`。
+2. `routes`：把 `subtrack.irin.im` 改成你的域名；`vars` 里的 `ACCESS_TEAM_DOMAIN` 和 `ACCESS_AUD` 换成你自己 Cloudflare Access 应用的值。
+3. `npm run cf:login` 登录你自己的 Cloudflare 账号，再运行 `npm run db:migrate:remote`、（可选）设置 `OWNER_EMAIL` Secret，最后 `npm run deploy`。
 4. 不要复制作者的 `.wrangler-auth/`、`.gh-auth/`、`.dev.vars` 或 `.dev.vars` 中任何真实密钥；它们均已 gitignore，各自运行登录/配置命令即可。
 
 ---
 
 ## 安全说明
 
-- 口令只在服务端比较，使用常量时间比较避免时序侧信道；会话使用 HMAC-SHA256 签名，密钥为 `SESSION_SECRET`。
-- Cookie 标记为 `HttpOnly`、`SameSite=Lax`，HTTPS 下自动加 `Secure`。
+- 线上全部流量通过自定义域名进入，并由 Cloudflare Access（`irin-auth.cloudflareaccess.com`）在边缘拦截未认证请求；`workers_dev` 已关闭。
+- Worker 内部通过 Web Crypto 实时拉取 `https://<ACCESS_TEAM_DOMAIN>/cdn-cgi/access/certs` 公钥，对 `Cf-Access-Jwt-Assertion` / `CF_Authorization` 做 RS256 验签，校验 `iss`、`aud`、有效期与可选的 `OWNER_EMAIL` 白名单，提供纵深防御。
+- 退出登录统一跳转 `/cdn-cgi/access/logout`，由 Cloudflare Access 清除会话 Cookie。
 - 所有 SQL 均为 prepared statement + 参数绑定。
-- 登录连续失败 5 次后按 IP 锁定 10 分钟（内存计数，作为兜底；Cloudflare 的 WAF / Rate Limiting 规则可以做得更严格）。
 - Cloudflare CLI OAuth 凭据仅保存在本机 `.wrangler-auth/`（已 gitignore、权限 700/600）；GitHub CLI 凭据保存在 `.gh-auth/`（同样已 gitignore、权限 700/600）。它们拥有账号权限，请勿提交、截图或分享这两个目录。
-- 本项目是「单用户 / 小团队」定位，没有多账号体系。如果要在公网长期使用，建议：
-  - 配置 Cloudflare Access（Zero Trust）做一层身份校验；
-  - 或给自定义域名加上 Cloudflare 的 Rate Limiting 规则。
 
 ## 常见问题
 
-**Q：部署后页面提示「服务尚未配置：SESSION_SECRET」？**
-A：Worker 方式用 `npm run cf -- secret put ...` 设置；Pages 方式在项目设置 → 环境变量里添加。改完重新部署或刷新新版 Worker。
+**Q：部署后页面提示「服务尚未配置：缺少 ACCESS_TEAM_DOMAIN、ACCESS_AUD」？**
+A：在 `wrangler.jsonc` 的 `vars`（或 Pages 项目环境变量）里填入你的 Cloudflare Access Team Domain 和 Application AUD，重新部署即可。
 
-**Q：想换登录口令？**
-A：重新执行 `npm run cf -- secret put ACCESS_PASSWORD`，已有的登录 Cookie 仍然有效（因为会话只依赖 `SESSION_SECRET`）；想强制所有人重新登录，就同时换掉 `SESSION_SECRET`。
+**Q：想修改允许登录的账号？**
+A：在 Cloudflare Zero Trust → Access → Policies 修改绑定的授权策略；如果同时配置了 `OWNER_EMAIL` Secret，也记得用 `npm run cf -- secret put OWNER_EMAIL` 同步更新。
 
 **Q：数据存在哪？怎么备份？**
 A：存在 D1 里。界面右上角「导出 CSV」可以导出明细，`/api/export?format=json` 可以拿到完整备份；也可以直接用 `wrangler d1 export`。
