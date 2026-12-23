@@ -1,6 +1,6 @@
 // 新增会员：自定义服务开始/结束时间并自动计算周期 —— 界面与落库冒烟测试。
 // 覆盖：合并后的单一日期区间表单、标准周期识别、自定义周期（天/周/月/年）、剩余状态、非法区间校验。
-// 用法：node scripts/ui-daterange-smoke.mjs [http://127.0.0.1:8787] [口令]
+// 用法：node scripts/ui-daterange-smoke.mjs [http://127.0.0.1:8787]（需在本地 .dev.vars 开启 DEV_BYPASS_AUTH=1）
 // 只建议在本地/测试环境运行；结尾会删除自己创建的临时会员。
 
 import { spawn } from 'node:child_process';
@@ -11,7 +11,6 @@ import { join } from 'node:path';
 import { calcExpiry, inferPeriodFromRange, addDays, daysBetween } from '../src/lib/dates.js';
 
 const base = process.argv[2] || 'http://127.0.0.1:8787';
-const password = process.argv[3] || 'let-me-in';
 const CHROME = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 const port = 9356;
 const userDir = await mkdtemp(join(tmpdir(), 'subtrack-daterange-'));
@@ -37,8 +36,7 @@ const mark = '__区间测试会员__';
 let createdName = '';
 
 try {
-  await S('Page.navigate', { url: base + '/' }); await sleep(900);
-  await ev(`(() => { const f = document.querySelector('#login-form'); f.password.value = ${JSON.stringify(password)}; f.requestSubmit(); return true; })()`); await sleep(1700);
+  await S('Page.navigate', { url: base + '/' }); await sleep(1500);
   const startData = await ev(`(async () => (await fetch('/api/members', { credentials: 'same-origin' })).json())()`);
   const today = startData.today;
   const initialCards = startData.members.length;

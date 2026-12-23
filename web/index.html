@@ -38,10 +38,10 @@
       </defs>
     </svg>
 
-    <!-- 登录 -->
+    <!-- Cloudflare Access 身份验证引导（正常访问由边缘自动跳转登录；会话失效或无权限时展示） -->
     <section id="view-login" class="login-view hidden">
       <div class="login-aurora" aria-hidden="true"><span></span><span></span><span></span></div>
-      <form id="login-form" class="login-card">
+      <div id="auth-card" class="login-card">
         <div class="login-head">
           <span class="logo" aria-hidden="true">
             <svg viewBox="0 0 24 24"><path d="M6 8h12M6 12h12M6 16h7" /></svg>
@@ -51,23 +51,17 @@
             <p class="login-desc">记录每个会员的价格与到期时间</p>
           </div>
         </div>
-        <label class="field">
-          <span class="field-label">访问口令</span>
-          <div class="input-shell">
-            <svg class="input-icon" aria-hidden="true"><use href="#i-lock" /></svg>
-            <input
-              type="password"
-              name="password"
-              autocomplete="current-password"
-              required
-              placeholder="请输入访问口令"
-            />
-          </div>
-        </label>
         <p id="login-error" class="form-error hidden"></p>
-        <button class="btn btn-primary btn-block" type="submit">进入台账</button>
-        <p class="login-foot">口令由部署者通过环境变量 <code>ACCESS_PASSWORD</code> 设置</p>
-      </form>
+        <button id="auth-retry-btn" class="btn btn-primary btn-block" type="button">
+          通过 Cloudflare Access 验证
+        </button>
+        <a id="auth-switch-btn" class="btn btn-quiet btn-block hidden" href="/cdn-cgi/access/logout">
+          切换账号 / 退出登录
+        </a>
+        <p id="auth-foot" class="login-foot">
+          由 Cloudflare Access（<code>irin-auth.cloudflareaccess.com</code>）提供身份验证
+        </p>
+      </div>
     </section>
 
     <!-- 主界面 -->
@@ -88,10 +82,10 @@
               <svg class="btn-icon" aria-hidden="true"><use href="#i-download" /></svg>
               <span class="btn-text">导出 CSV</span>
             </a>
-            <button class="btn btn-quiet" id="logout-btn" type="button" title="退出登录">
+            <a class="btn btn-quiet" id="logout-btn" href="/cdn-cgi/access/logout" title="退出登录">
               <svg class="btn-icon" aria-hidden="true"><use href="#i-logout" /></svg>
               <span class="btn-text">退出</span>
-            </button>
+            </a>
             <button class="btn btn-primary" id="add-member-btn" type="button">
               <svg class="btn-icon" aria-hidden="true"><use href="#i-plus" /></svg>
               <span>新增会员</span>

@@ -1,7 +1,7 @@
 // 用 Chrome DevTools Protocol 驱动 headless Chrome，验证前端主流程。
 // 仅用于本地冒烟测试，不参与部署。
 //
-// 用法：node scripts/ui-smoke.mjs [http://127.0.0.1:8787] [口令]
+// 用法：node scripts/ui-smoke.mjs [http://127.0.0.1:8787]（需在本地 .dev.vars 开启 DEV_BYPASS_AUTH=1）
 
 import { spawn } from 'node:child_process';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -10,7 +10,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 const base = process.argv[2] || 'http://127.0.0.1:8787';
-const password = process.argv[3] || 'let-me-in';
 const CHROME = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 const port = 9333;
 
@@ -108,18 +107,8 @@ const check = (name, cond, extra = '') => {
 
 try {
   await goto(base);
-  await sleep(800);
-  check('登录页可见', await evalJs(`document.querySelector('#view-login') && !document.querySelector('#view-login').classList.contains('hidden')`));
-
-  // 输入口令并提交
-  await evalJs(`(() => {
-    const form = document.querySelector('#login-form');
-    form.querySelector('input[name=password]').value = ${JSON.stringify(password)};
-    form.requestSubmit();
-    return true;
-  })()`);
   await sleep(1200);
-  check('登录后进入主界面', await evalJs(`!document.querySelector('#view-main').classList.contains('hidden')`));
+  check('进入主界面', await evalJs(`!document.querySelector('#view-main').classList.contains('hidden')`));
 
   const cardCount = await evalJs(`document.querySelectorAll('.member-card').length`);
   check('会员卡片已渲染', cardCount > 0, `${cardCount} 张卡片`);

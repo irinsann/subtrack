@@ -1,5 +1,5 @@
 // 汇率 UI 冒烟测试：用 headless Chrome 走一遍「美元/人民币选择 + 自动换算 + 手动汇率 + 恢复自动」。
-// 用法：node scripts/ui-fx-smoke.mjs [http://127.0.0.1:8787] [口令]
+// 用法：node scripts/ui-fx-smoke.mjs [http://127.0.0.1:8787]（需在本地 .dev.vars 开启 DEV_BYPASS_AUTH=1）
 // 注意：会把真实汇率改成手动值再恢复自动；请只在本地/测试环境运行。
 
 import { spawn } from 'node:child_process';
@@ -9,7 +9,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 const base = process.argv[2] || 'http://127.0.0.1:8787';
-const password = process.argv[3] || 'let-me-in';
 const CHROME = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 const port = 9346;
 
@@ -88,9 +87,7 @@ const check = (name, cond, extra = '') => {
 
 try {
   await S('Page.navigate', { url: base + '/' });
-  await sleep(900);
-  await ev(`(() => { const f = document.querySelector('#login-form'); f.password.value = ${JSON.stringify(password)}; f.requestSubmit(); return true; })()`);
-  await sleep(1800);
+  await sleep(1500);
 
   // 1. 主界面显示汇率按钮、折合人民币月成本与日均成本
   const apiStart = await ev(`(async () => (await fetch('/api/members', { credentials: 'same-origin' })).json())()`);

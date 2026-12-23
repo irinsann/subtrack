@@ -1,5 +1,5 @@
 // 交互与操作逻辑冒烟测试：搜索快捷键、脏表单保护、焦点圈定/归还、确认框取消、续费预览、错误字段聚焦、创建后打开详情。
-// 用法：node scripts/ui-interaction-smoke.mjs [http://127.0.0.1:8787] [口令]
+// 用法：node scripts/ui-interaction-smoke.mjs [http://127.0.0.1:8787]（需在本地 .dev.vars 开启 DEV_BYPASS_AUTH=1）
 // 只在本地/测试环境运行；脚本会创建一个临时会员并在结尾删除。
 
 import { spawn } from 'node:child_process';
@@ -9,7 +9,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 const base = process.argv[2] || 'http://127.0.0.1:8787';
-const password = process.argv[3] || 'let-me-in';
 const CHROME = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 const port = 9354;
 const userDir = await mkdtemp(join(tmpdir(), 'subtrack-interaction-'));
@@ -32,8 +31,7 @@ async function waitFor(expression, timeout = 2500) { const deadline = Date.now()
 const setVal = (sel, value) => ev(`(() => { const el = document.querySelector(${JSON.stringify(sel)}); if (!el) return false; const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype; const setter = Object.getOwnPropertyDescriptor(el.tagName === 'SELECT' ? HTMLSelectElement.prototype : proto, 'value').set; setter.call(el, ${JSON.stringify(value)}); el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
 
 try {
-  await S('Page.navigate', { url: base + '/' }); await sleep(900);
-  await ev(`(() => { const f = document.querySelector('#login-form'); f.password.value = ${JSON.stringify(password)}; f.requestSubmit(); return true; })()`); await sleep(1800);
+  await S('Page.navigate', { url: base + '/' }); await sleep(1500);
   const cards = () => ev(`document.querySelectorAll('.member-card').length`);
   const initialCards = await cards();
   check('登录后加载会员列表', initialCards >= 7, `${initialCards} 张`);

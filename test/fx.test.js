@@ -8,19 +8,19 @@ import { fileURLToPath } from 'node:url';
 
 import worker from '../src/index.js';
 import { DEFAULT_USD_CNY, FX_TTL_MS, parseStoredFx, presentFx, sanitizeRate } from '../src/lib/fx.js';
-import { createTestDb, req, cookieValue } from './helpers.js';
+import { createTestDb, createAccessTestAuth, req } from './helpers.js';
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 let schemaSql = '';
 let db;
 let env;
-let cookie;
+let accessAuth;
+let jwt;
 let calls = [];
 
 function makeEnv(dbOverride) {
   const e = {
-    SESSION_SECRET: 'fx-test-secret-0123456789abcdef',
-    ACCESS_PASSWORD: 'let-me-in',
+    ...accessAuth.env,
     TZ_OFFSET_MINUTES: '480',
     DB: dbOverride || db,
     __fail: false,
@@ -44,7 +44,7 @@ function makeEnv(dbOverride) {
 }
 
 async function call(path, opts = {}) {
-  return worker.fetch(req(path, { cookie, ...opts }), env);
+  return worker.fetch(req(path, { jwt, ...opts }), env);
 }
 
 async function j(res) {
@@ -57,6 +57,7 @@ before(async () => {
     await Promise.all(files.map((f) => readFile(join(root, 'migrations', f), 'utf8')))
   ).join('\n');
   db = await createTestDb(schemaSql);
+  accessAuth = await createAccessTestAuth();
   env = makeEnv(db);
 });
 
@@ -92,16 +93,14 @@ test('缓存行解析：损坏的 JSON / 非法汇率一律当作没有缓存', 
 /* ---------------- API 集成 ---------------- */
 
 test('未登录不能读取或修改汇率', async () => {
-  assert.equal((await call('/api/rate')).status, 401);
-  assert.equal((await call('/api/rate', { method: 'PUT', body: { rate: 7 } })).status, 401);
-  assert.equal((await call('/api/rate/refresh', { method: 'POST' })).status, 401);
+  assert.equal((await worker.fetch(req('/api/rate'), env)).status, 401);
+  assert.equal((await worker.fetch(req('/api/rate', { method: 'PUT', body: { rate: 7 } }), env)).status, 401);
+  assert.equal((await worker.fetch(req('/api/rate/refresh', { method: 'POST' }), env)).status, 401);
 });
 
-test('登录成功', async () => {
-  const res = await call('/api/login', { method: 'POST', body: { password: 'let-me-in' } });
-  assert.equal(res.status, 200);
-  cookie = cookieValue(res);
-  assert.ok(cookie);
+test('签发有效 Cloudflare Access JWT', async () => {
+  jwt = await accessAuth.signToken();
+  assert.ok(jwt);
 });
 
 test('创建人民币会员与美元会员', async () => {
@@ -299,18 +298,16 @@ test('从未成功拉取且外部接口不可用：回退到默认值，页面�
   const env2 = makeEnv(db2);
   env2.__fail = true;
   delete env2.USD_CNY_RATE;
-  const login = await worker.fetch(req('/api/login', { method: 'POST', body: { password: 'let-me-in' } }), env2);
-  const cookie2 = cookieValue(login);
   const created = await worker.fetch(
     req('/api/members', {
       method: 'POST',
-      cookie: cookie2,
+      jwt,
       body: { name: '离线美元会员', record: { price: 10, currency: 'USD', period: 'month', start_date: '2026-12-01' } },
     }),
     env2,
   );
   assert.equal(created.status, 201);
-  const res = await worker.fetch(req('/api/members', { cookie: cookie2 }), env2);
+  const res = await worker.fetch(req('/api/members', { jwt }), env2);
   assert.equal(res.status, 200);
   const body = await res.json();
   assert.equal(body.fx.rate, DEFAULT_USD_CNY);
@@ -325,17 +322,15 @@ test('从未成功拉取但配置了 USD_CNY_RATE：优先使用环境变量汇�
   const env3 = makeEnv(db3);
   env3.__fail = true;
   env3.USD_CNY_RATE = '7.0';
-  const login = await worker.fetch(req('/api/login', { method: 'POST', body: { password: 'let-me-in' } }), env3);
-  const cookie3 = cookieValue(login);
   await worker.fetch(
     req('/api/members', {
       method: 'POST',
-      cookie: cookie3,
+      jwt,
       body: { name: '环境变量美元会员', record: { price: 10, currency: 'USD', period: 'month', start_date: '2026-12-01' } },
     }),
     env3,
   );
-  const body = await (await worker.fetch(req('/api/members', { cookie: cookie3 }), env3)).json();
+  const body = await (await worker.fetch(req('/api/members', { jwt }), env3)).json();
   assert.equal(body.fx.rate, 7);
   assert.equal(body.fx.source, 'env');
   assert.equal(body.fx.source_label, '环境变量 USD_CNY_RATE');
